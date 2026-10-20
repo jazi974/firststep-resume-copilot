@@ -1,6 +1,7 @@
 "use client";
 
 import type { ChangeEvent, DragEvent, RefObject } from "react";
+import Link from "next/link";
 import { ArrowRight, FileText, LockKeyhole, ShieldCheck, Sparkles, UploadCloud, X } from "lucide-react";
 
 export default function AnalyzerForm({
@@ -108,7 +109,7 @@ export default function AnalyzerForm({
                 <button type="button" className="button light upload-button" onClick={() => fileRef.current?.click()} disabled={busy}>Choose a file</button>
               </>
             )}
-            <span id="resume-help" className="upload-help">PDF or DOCX, up to 5 MB</span>
+            <span id="resume-help" className="upload-help">PDF or DOCX, up to 5 MB · Extracted text up to 8,000 characters</span>
           </div>
 
           <div className="form-section-title second-title">
@@ -124,12 +125,12 @@ export default function AnalyzerForm({
               <input id="company" value={company} onChange={(event) => setCompany(event.target.value)} placeholder="For example, the company you’re applying to" maxLength={160} autoComplete="organization" disabled={busy} />
             </label>
             <label className="field-label" htmlFor="job-description">Job description <span>OPTIONAL</span>
-              <textarea id="job-description" rows={6} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Paste the job description here for a role match, or leave blank for general resume feedback." maxLength={20000} aria-describedby="job-description-help" disabled={busy} />
+              <textarea id="job-description" rows={6} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Paste the job description here for a role match, or leave blank for general resume feedback." maxLength={4000} aria-describedby="job-description-help" disabled={busy} />
             </label>
-            <div id="job-description-help" className="field-assist">Paste at least 40 characters for a role match, or leave this blank. <span>{description.length.toLocaleString()} / 20,000</span></div>
+            <div id="job-description-help" className="field-assist">Paste at least 40 characters and up to 4,000 for a role match, or leave this blank. <span>{description.length.toLocaleString()} / 4,000</span></div>
           </div>
 
-          <div className="secure-hint"><LockKeyhole size={16} aria-hidden="true" /><span>Your file and extracted text are processed for this review and not saved by FirstStep. Resume text is sent to Google Gemini to generate feedback.</span></div>
+          <div className="secure-hint"><LockKeyhole size={16} aria-hidden="true" /><span>Your file is processed in memory by FirstStep. Extracted resume text and any job details you provide are sent to Groq for analysis. <Link href="/privacy">Read the privacy notice</Link>.</span></div>
           {error && <div className="form-error" id="analysis-error" role="alert">{error}</div>}
           <button className="button dark full analyze-button" onClick={onAnalyze} disabled={busy} type="button" aria-describedby={error ? "analysis-error" : undefined}>
             {busy ? <><span className="spinner" aria-hidden="true" /><span role="status" aria-live="polite">Analyzing your resume…</span></> : <>Analyze resume <ArrowRight size={17} aria-hidden="true" /></>}

@@ -13,7 +13,7 @@ const featureList = [
 ];
 const faqList = [
   ["Is the match score an ATS score?","No. It is an estimated relevance score to help you compare your resume with a job description. It is not an actual employer ATS score or a prediction of hiring."],
-  ["What happens to my resume?","The selected file is sent to the analysis endpoint and processed in memory. Extracted text is sent to Google Gemini to generate feedback. FirstStep does not save the uploaded file or extracted resume text."],
+  ["What happens to my resume?","The selected file is sent to the analysis endpoint and processed in memory. Extracted text is sent to Groq to generate feedback. FirstStep does not save the uploaded file or extracted resume text."],
   ["Does the demo charge me?","No. ₹10 is planned pricing only. Payment processing is not enabled in this phase."],
 ];
 export default function Home(){
