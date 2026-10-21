@@ -4,17 +4,17 @@ A responsive resume review and job application copilot MVP built with Next.js, T
 
 ## Local setup
 
-1. Use Node.js 22.3+ (the PDF parser supports Node 20.16+ or 22.3+).
+1. Use Node.js 22.x (the project requires Node.js `>=22.3.0 <23`).
 2. Install dependencies:
 
    ```bash
-   npm install
+   npm ci
    ```
 
 3. Create a Groq API key in the Groq console. If `.env.local` does not exist, copy `.env.example` to `.env.local`; if it already exists, add or update these two entries without replacing the file:
 
    ```env
-   GROQ_API_KEY=your-server-side-api-key
+   GROQ_API_KEY=
    GROQ_MODEL=openai/gpt-oss-20b
    ANALYZE_RATE_LIMIT_MAX=5
    ANALYZE_RATE_LIMIT_WINDOW_MS=900000
@@ -30,24 +30,30 @@ A responsive resume review and job application copilot MVP built with Next.js, T
    npm run dev
    ```
 
-5. Open http://localhost:3000, choose **Analyse my resume**, upload a text-based PDF or DOCX under 5 MB, and optionally paste a job description. With no job description, the app gives general resume feedback.
+5. Open http://localhost:3000, choose **Analyse my resume**, upload a text-based PDF or DOCX up to 4 MiB, and optionally paste a job description. With no job description, the app gives general resume feedback.
 
-## Production hosting
+## Vercel deployment
 
-This is a full Next.js app with a server-side Groq API route, so deploy it as a Node.js web service, not as a static export. Render is the recommended fit for the existing 5 MB upload flow; serverless hosts with request-body limits below 5 MB can reject an upload before the app receives it. Render's free instances are for testing, not production, so plan for a paid always-on web service before launching publicly.
+This is a full Next.js app with a server-side Groq API route. Use Vercel's **Next.js** framework preset and the repository root as the project root; do not configure a static export.
 
-For a Render Web Service, use:
+Recommended Vercel project settings:
 
-- Runtime: Node.js 22 (the supported range is declared in `package.json`)
-- Build command: `npm ci && npm run lint && npm run typecheck && npm test && npm run build`
-- Start command: `npm start`
-- Environment variables: add `GROQ_API_KEY` as a secret and `GROQ_MODEL` as `openai/gpt-oss-20b` (or another Groq chat-completions model available to your account). Do not add a `NEXT_PUBLIC_` prefix.
+- Node.js version: **22.x**. The repository declares `>=22.3.0 <23`; keep this range unchanged.
+- Framework preset: **Next.js** (automatic detection).
+- Root directory: the repository root.
+- Install command: `npm ci`.
+- Build command: `npm run lint && npm run typecheck && npm test && npm run build`.
+- Output directory: leave the Next.js default.
 
-The app processes each resume in memory and does not save uploads or reports, so it does not require a database, object storage, or a persistent disk. `POST /api/analyze` requires a matching same-origin `Origin` header and limits requests to 5 per IP per 15-minute window by default. On Render, the app uses the first validated IP in `x-forwarded-for`, following Render's guidance to read the real client IP from that header. On local development, requests share one limiter bucket. Do not deploy behind another proxy without first checking its documented forwarded-IP behavior and updating the trusted-proxy logic.
+For the first preview, add `GROQ_API_KEY` as a secret in the Vercel **Preview** environment. `GROQ_MODEL` is optional and defaults to `openai/gpt-oss-20b`; use a chat-completions model available to your Groq account. Optional limits are `ANALYZE_RATE_LIMIT_MAX`, `ANALYZE_RATE_LIMIT_WINDOW_MS`, `ANALYZE_MAX_RESUME_CHARS`, and `ANALYZE_MAX_JOB_DESCRIPTION_CHARS`. Their defaults are 5 requests, 900000 ms, 8000 resume characters, and 4000 job-description characters. Never use a `NEXT_PUBLIC_` prefix for server secrets. Vercel Preview and Production environment variables are configured separately; add production values separately when preparing a production deployment.
 
-The limiter is in-memory and applies only within one running process. It resets on restart and does not coordinate multiple service instances, so it is an initial beta guard, not durable abuse prevention. Before scaling or opening the service broadly, use a shared rate-limit store (for example, Redis-compatible storage) and add monitoring. Render's own guidance recommends a shared store when using multiple instances.
+Vercel supports Next.js Route Handlers in the Node.js runtime. The analyzer route explicitly selects Node.js and sets a 60-second maximum duration. Vercel supplies the `VERCEL=1` marker and the client IP in `x-forwarded-for`; the app uses that header only when the Vercel marker is present. Local development ignores forwarded IP headers and keeps a single local limiter bucket.
 
-The route rejects a declared request body over 5 MB plus a small multipart allowance before parsing, then reads the request stream with the same byte cap before calling `formData()`, and validates the actual uploaded file at 5 MB. Next.js Route Handlers support Web API request streaming, but the application cannot control buffering performed by a hosting proxy before the request reaches Next.js. Verify the hosting platform's request-size limits and configure an edge/platform body limit if one is available; do not assume the route cap prevents upstream buffering.
+The upload limit is 4 MiB (4,194,304 bytes). The route permits up to 64 KiB of multipart form overhead, for a total request cap of 4 MiB plus 64 KiB (4,259,840 bytes), below Vercel Functions' 4.5 MB request-body limit. The server checks declared and streamed body sizes before parsing and validates the actual file size. A platform may buffer a request before it reaches the route; the app's streaming check cannot prevent upstream buffering.
+
+The rate limiter is in memory and instance-local. Its counts reset when a function instance restarts and are not shared across Vercel instances, so the 5-per-15-minute default is not a globally enforced production limit. No paid rate-limit service or WAF rule is configured by this project.
+
+The app processes each resume in memory and does not save uploads or reports, so it does not require a database, object storage, or a persistent disk. `POST /api/analyze` requires a matching same-origin `Origin` header. Extracted text and optional job details are sent to Groq. Hosting-provider and Groq handling are outside the app's storage behavior; see the privacy notice and Groq's current terms. Before a public beta, configure a real support contact or data-request channel. The current app has no account or self-service deletion feature.
 
 The analyzer links to `/privacy`. FirstStep's current code does not write uploads, extracted text, or reports to application disk or a database. Extracted text and optional job details are sent to Groq. Hosting-provider and Groq handling are outside this code's storage behavior; see the notice and Groq's current terms. Before a public beta, configure a real support contact or data-request channel. The current app has no account or self-service deletion feature.
 
@@ -55,7 +61,7 @@ Before deploying, ensure the code is in a Git repository and confirm `.env.local
 
 ## What analysis does
 
-- Validates file extension, file size, file signatures, and extracted text on the server.
+- Validates file extension, the 4 MiB file size, file signatures, and extracted text on the server.
 - Extracts text in memory from up to the first 12 PDF pages or from a DOCX document. DOCX archive expansion and extracted text are capped.
 - Sends the extracted resume text (up to the configured cap) and optional job details (up to the configured cap) to Groq chat completions for structured JSON analysis.
 - Validates the response before returning resume quality, estimated job match (when a job description is provided), matched and missing skills, strengths, weaknesses, and up to five prioritized recommendations.

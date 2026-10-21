@@ -30,19 +30,45 @@ export function isSameOriginRequest(request: Request, production = process.env.N
     const origin = new URL(originHeader);
     if (origin.username || origin.password || origin.pathname !== "/" || origin.search || origin.hash) return false;
     if (origin.host.toLowerCase() !== hostHeader.trim().toLowerCase()) return false;
-    if (production) return origin.protocol === "https:";
+    if (production) {
+      if (origin.protocol === "https:") return true;
+      const hostname = origin.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+      const ipv4Parts = hostname.split(".");
+      const isIpv4Loopback = isIP(hostname) === 4 && Number(ipv4Parts[0]) === 127;
+      const isLoopback = hostname === "localhost" || hostname === "::1" || isIpv4Loopback;
+      return origin.protocol === "http:" && isLoopback;
+    }
     return origin.protocol === new URL(request.url).protocol;
   } catch {
     return false;
   }
 }
 
-/** Render documents x-forwarded-for as the source for client IPs. Do not use
- * forwarded headers on other hosts unless their proxy behavior is verified. */
-export function getClientRateLimitKey(request: Request, isRender = process.env.RENDER === "true") {
-  if (!isRender) return "local-development";
+type ProxyPlatform = "local" | "render" | "vercel";
+
+function getProxyPlatform(): ProxyPlatform {
+  if (process.env.VERCEL === "1") return "vercel";
+  if (process.env.RENDER === "true") return "render";
+  return "local";
+}
+
+/**
+ * Trust forwarded client IPs only when a known hosting platform set its
+ * runtime marker. Vercel overwrites x-forwarded-for with the client IP;
+ * Render documents the first address in the forwarded list as the client IP.
+ */
+export function getClientRateLimitKey(request: Request, platform = getProxyPlatform()) {
+  if (platform === "local") return "local-development";
+
   const forwarded = request.headers.get("x-forwarded-for");
-  const address = forwarded?.split(",", 1)[0]?.trim();
+  if (!forwarded) return null;
+
+  if (platform === "vercel") {
+    const address = forwarded.trim();
+    return isIP(address) ? address : null;
+  }
+
+  const address = forwarded.split(",", 1)[0]?.trim();
   return address && isIP(address) ? address : null;
 }
 

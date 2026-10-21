@@ -1,4 +1,5 @@
 import { analysisSchema } from "../../../lib/analysis-schema";
+import { getOptionalTextFields } from "../../../lib/analysis-request";
 import { extractResumeText } from "../../../lib/extract-resume";
 import {
   ANALYZE_RATE_LIMIT_WINDOW_MS,
@@ -11,12 +12,11 @@ import {
   validateAnalysisTextLimits,
 } from "../../../lib/api-protection";
 import { mapGroqProviderError } from "../../../lib/groq-errors";
+import { isResumeFileTooLarge, MAX_ANALYSIS_REQUEST_BYTES, MAX_RESUME_FILE_BYTES } from "../../../lib/upload-limits";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
 
-const MAX_FILE_BYTES = 5 * 1024 * 1024;
-const MAX_REQUEST_BYTES = MAX_FILE_BYTES + 64 * 1024;
 const MAX_RESUME_CHARS = configuredCharacterLimit(process.env.ANALYZE_MAX_RESUME_CHARS, 8_000, 12_000);
 const MAX_JOB_CHARS = configuredCharacterLimit(process.env.ANALYZE_MAX_JOB_DESCRIPTION_CHARS, 4_000, 6_000);
 const DEFAULT_GROQ_MODEL = "openai/gpt-oss-20b";
@@ -61,21 +61,21 @@ export async function POST(request: Request) {
     return jsonError("Resume analysis is not configured. Add GROQ_API_KEY to the server environment and restart the app.", 503);
   }
 
-  const declaredLength = checkContentLength(request.headers.get("content-length"), MAX_REQUEST_BYTES);
+  const declaredLength = checkContentLength(request.headers.get("content-length"), MAX_ANALYSIS_REQUEST_BYTES);
   if (declaredLength === "too-large") {
-    return jsonError("This request is too large. Keep the resume at 5 MB or smaller and shorten any extra form text.", 413);
+    return jsonError("This request is too large. Keep the resume at 4 MiB or smaller and shorten any extra form text.", 413);
   }
   if (declaredLength === "invalid") return jsonError("We could not read that upload. Please try choosing your file again.", 400);
 
   let form: FormData;
   try {
-    const body = await readBoundedRequestBody(request, MAX_REQUEST_BYTES);
+    const body = await readBoundedRequestBody(request, MAX_ANALYSIS_REQUEST_BYTES);
     const headers = new Headers(request.headers);
     headers.delete("content-length");
     form = await new Request(request.url, { method: "POST", headers, body }).formData();
   } catch (error) {
     if (error instanceof Error && error.message === "body-too-large") {
-      return jsonError("This request is too large. Keep the resume at 5 MB or smaller and shorten any extra form text.", 413);
+      return jsonError("This request is too large. Keep the resume at 4 MiB or smaller and shorten any extra form text.", 413);
     }
     return jsonError("We could not read that upload. Please choose a PDF or DOCX file and try again.", 400);
   }
@@ -84,8 +84,8 @@ export async function POST(request: Request) {
   if (!(candidate instanceof File) || candidate.size === 0) {
     return jsonError("Choose a PDF or DOCX resume before starting the analysis.", 400);
   }
-  if (candidate.size > MAX_FILE_BYTES) {
-    return jsonError("Your resume must be 5 MB or smaller.", 413);
+  if (isResumeFileTooLarge(candidate.size)) {
+    return jsonError("Your resume must be 4 MiB or smaller.", 413);
   }
 
   const filename = candidate.name.toLowerCase();
@@ -93,14 +93,14 @@ export async function POST(request: Request) {
     return jsonError("Only PDF and DOCX resumes are supported.", 415);
   }
 
-  const jobTitleValue = form.get("jobTitle");
-  const companyValue = form.get("company");
-  const jobTitle = typeof jobTitleValue === "string" ? jobTitleValue.trim() : "";
-  const company = typeof companyValue === "string" ? companyValue.trim() : "";
+  const textFields = getOptionalTextFields(form, ["jobTitle", "company", "jobDescription"]);
+  if (!textFields) {
+    return jsonError("Job title, company, and job description must be text fields.", 400);
+  }
+  const [jobTitle, company, jobDescription] = textFields;
   if (jobTitle.length > 160 || company.length > 160) {
     return jsonError("Keep the job title and company name under 160 characters each.", 400);
   }
-  const jobDescription = String(form.get("jobDescription") || "").trim();
   if (validateAnalysisTextLimits("", jobDescription, MAX_RESUME_CHARS, MAX_JOB_CHARS) === "job-description-too-large") {
     return jsonError(`The job description is too long. Please keep it under ${MAX_JOB_CHARS.toLocaleString()} characters.`, 413);
   }

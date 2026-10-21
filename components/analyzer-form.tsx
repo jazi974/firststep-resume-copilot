@@ -64,7 +64,7 @@ export default function AnalyzerForm({
         <section className="analyzer-form" aria-label="Resume analysis form" aria-busy={busy}>
           <div className="form-section-title">
             <span className="step-number">01</span>
-            <div><b>Your resume</b><small>PDF or DOCX · Up to 5 MB</small></div>
+            <div><b>Your resume</b><small>PDF or DOCX · Up to 4 MiB</small></div>
             <span className="demo-tag">PRIVATE REVIEW</span>
           </div>
 
@@ -86,7 +86,7 @@ export default function AnalyzerForm({
               accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               onChange={onChange}
               aria-describedby="resume-help"
-              aria-label="Choose a PDF or DOCX resume, up to 5 MB"
+              aria-label="Choose a PDF or DOCX resume, up to 4 MiB"
               disabled={busy}
             />
             <span className="upload-icon"><UploadCloud size={25} aria-hidden="true" /></span>
@@ -109,7 +109,7 @@ export default function AnalyzerForm({
                 <button type="button" className="button light upload-button" onClick={() => fileRef.current?.click()} disabled={busy}>Choose a file</button>
               </>
             )}
-            <span id="resume-help" className="upload-help">PDF or DOCX, up to 5 MB · Extracted text up to 8,000 characters</span>
+            <span id="resume-help" className="upload-help">PDF or DOCX, up to 4 MiB · Extracted text up to 8,000 characters</span>
           </div>
 
           <div className="form-section-title second-title">
