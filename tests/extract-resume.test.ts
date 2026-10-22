@@ -10,15 +10,21 @@ async function makeDocx(text: string) {
   return zip.generateAsync({ type: "nodebuffer" });
 }
 
-function makePdf(text: string) {
-  const stream = `BT /F1 12 Tf 72 720 Td (${text}) Tj ET\n`;
+function makePdf(text: string, pageCount = 1) {
+  const fontObjectNumber = 3 + pageCount * 2;
+  const pageObjectNumbers = Array.from({ length: pageCount }, (_, index) => 3 + index * 2);
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
-    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-    `<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}endstream`,
+    `<< /Type /Pages /Kids [${pageObjectNumbers.map(number => `${number} 0 R`).join(" ")}] /Count ${pageCount} >>`,
   ];
+  for (let index = 0; index < pageCount; index += 1) {
+    const pageObjectNumber = pageObjectNumbers[index];
+    const contentObjectNumber = pageObjectNumber + 1;
+    const stream = `BT /F1 12 Tf 72 720 Td (${text} page ${index + 1}) Tj ET\n`;
+    objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 ${fontObjectNumber} 0 R >> >> /Contents ${contentObjectNumber} 0 R >>`);
+    objects.push(`<< /Length ${Buffer.byteLength(stream)} >>\nstream\n${stream}endstream`);
+  }
+  objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
   let pdf = "%PDF-1.4\n";
   const offsets = [0];
   for (let i = 0; i < objects.length; i++) {
@@ -43,8 +49,19 @@ test("extracts text from the first PDF page", async () => {
   assert.match(text, /Avery Rao resume and TypeScript skills/);
 });
 
+test("limits PDF extraction to the first 12 pages", async () => {
+  const text = await extractResumeText("resume.pdf", makePdf("Avery Rao resume", 13));
+  assert.match(text, /page 12/);
+  assert.doesNotMatch(text, /page 13/);
+});
+
 test("rejects a malformed PDF before parsing", async () => {
   await assert.rejects(() => extractResumeText("resume.pdf", Buffer.from("not a pdf")), /valid PDF/);
+});
+
+test("rejects a PDF with a valid signature but unreadable contents", async () => {
+  const unreadablePdf = Buffer.from("%PDF-1.4\nThis is not a readable PDF document.");
+  await assert.rejects(() => extractResumeText("resume.pdf", unreadablePdf));
 });
 
 test("rejects a malformed DOCX before extraction", async () => {
