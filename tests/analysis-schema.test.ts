@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { analysisSchema, structuredRecommendationSchema } from "../lib/analysis-schema.ts";
+import { analysisSchema, recommendationSchema } from "../lib/analysis-schema.ts";
 import { ANALYSIS_SYSTEM_PROMPT, buildAnalysisMessages } from "../lib/analysis-prompt.ts";
 import { groundAndRankRecommendations, sortRecommendations } from "../lib/analysis-recommendations.ts";
 import { GROQ_MAX_COMPLETION_TOKENS, inspectGroqCompletion } from "../lib/groq-completion.ts";
@@ -51,13 +51,9 @@ test("rejects invalid scores, unknown output fields, and malformed action-plan f
   assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, priority: "Urgent" }] }).success, false);
 });
 
-test("normalizes legacy recommendation objects without dropping the existing details field", () => {
+test("rejects incomplete legacy recommendation objects instead of manufacturing report data", () => {
   const legacy = { ...validReport, recommendations: [{ priority: "Medium", title: "Clarify project scope", details: "The project scope is not stated." }] };
-  const parsed = analysisSchema.parse(legacy);
-  assert.equal(parsed.recommendations[0].details, "The project scope is not stated.");
-  assert.match(parsed.recommendations[0].draftWording, /\[Add a factual example/);
-  assert.equal(parsed.recommendations[0].resumeEvidence, null);
-  assert.equal(parsed.recommendations[0].actionType, "add-evidence");
+  assert.equal(analysisSchema.safeParse(legacy).success, false);
 });
 
 test("sorts recommendations from High to Medium to Low while preserving ties", () => {
@@ -192,7 +188,7 @@ test("identifies ASCII-hyphen effort estimates as a likely strict-schema failure
   const modelStyleHyphen = { ...validReport, recommendations: [{ ...evidenceRecommendation, effortEstimate: "15-30 minutes" }] };
   const result = analysisSchema.safeParse(modelStyleHyphen);
   assert.equal(result.success, false);
-  const direct = structuredRecommendationSchema.safeParse(modelStyleHyphen.recommendations[0]);
+  const direct = recommendationSchema.safeParse(modelStyleHyphen.recommendations[0]);
   assert.equal(direct.success, false);
   if (!direct.success) {
     const summary = summarizeSchemaIssues(direct.error.issues);
@@ -200,4 +196,27 @@ test("identifies ASCII-hyphen effort estimates as a likely strict-schema failure
   }
   const canonical = { ...validReport, recommendations: [{ ...evidenceRecommendation, effortEstimate: "15–30 minutes" }] };
   assert.equal(analysisSchema.safeParse(canonical).success, true);
+});
+
+test("reproduces mismatched title and helpfulContext shapes and accepts the canonical report", () => {
+  const validClaim = { category: "Metric", claim: "Revenue grew", status: "Needs verification", resumeSupport: "The resume states revenue grew.", reason: "No baseline is stated.", helpfulContext: "If accurate, add the baseline, timeframe, and measurement source." };
+  const malformed = {
+    ...validReport,
+    title: { text: "Unexpected root title object" },
+    claimChecks: [{ ...validClaim, helpfulContext: ["Add the baseline", "Add the source"] }],
+    recommendations: [{ ...evidenceRecommendation, title: { text: "Clarify the result" }, extraRecommendationField: "not allowed" }],
+  };
+  const result = analysisSchema.safeParse(malformed);
+  assert.equal(result.success, false);
+  if (!result.success) {
+    const paths = summarizeSchemaIssues(result.error.issues);
+    assert.ok(paths.includes("claimChecks.[].helpfulContext:invalid_type"), paths.join(","));
+    assert.ok(paths.includes("recommendations.[].title:invalid_type"), paths.join(","));
+    assert.ok(paths.includes("recommendations.[]:unrecognized_keys"), paths.join(","));
+    assert.ok(paths.includes("<root>:unrecognized_keys"), paths.join(","));
+  }
+  assert.equal(analysisSchema.safeParse(validReport).success, true);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /Do not add a root-level title/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /helpfulContext \(one string, not an array or object\)/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /title is a plain string, never an object/);
 });

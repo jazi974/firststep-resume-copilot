@@ -1,4 +1,4 @@
-import { analysisSchema, structuredRecommendationSchema } from "../../../lib/analysis-schema";
+import { analysisSchema } from "../../../lib/analysis-schema";
 import { groundAndRankRecommendations } from "../../../lib/analysis-recommendations";
 import { GROQ_MAX_COMPLETION_TOKENS, inspectGroqCompletion } from "../../../lib/groq-completion";
 import { buildAnalysisMessages } from "../../../lib/analysis-prompt";
@@ -193,18 +193,6 @@ export async function POST(request: Request) {
     const parsed = analysisSchema.safeParse(decoded);
     if (!parsed.success) {
       const schemaIssues = summarizeSchemaIssues(parsed.error.issues);
-      const recommendations = (decoded as { recommendations?: unknown } | null)?.recommendations;
-      if (Array.isArray(recommendations)) {
-        for (const recommendation of recommendations) {
-          if (!recommendation || typeof recommendation !== "object") continue;
-          const record = recommendation as Record<string, unknown>;
-          if (!("jobRelevance" in record || "effortEstimate" in record || "actionType" in record)) continue;
-          const detailed = structuredRecommendationSchema.safeParse(recommendation);
-          if (!detailed.success) {
-            schemaIssues.push(...summarizeSchemaIssues(detailed.error.issues).map((issue) => `recommendations.${issue}`));
-          }
-        }
-      }
       logAnalysisDiagnostic("provider_schema_invalid", { model, responseLength: raw.length, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined, schemaIssues });
       return jsonError("The analysis response did not contain a complete readable report. Shorten the resume or job description and try again.", 502);
     }
