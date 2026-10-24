@@ -1,7 +1,6 @@
 import { z } from "zod";
 
-export const recommendationSchema = z.union([
-  z.object({
+export const structuredRecommendationSchema = z.object({
     priority: z.enum(["High", "Medium", "Low"]),
     jobRelevance: z.enum(["high", "medium", "low", "general"]),
     gapImportance: z.enum(["high", "medium", "low"]),
@@ -15,8 +14,9 @@ export const recommendationSchema = z.union([
     completionChecklist: z.array(z.string().trim().min(1).max(180)).min(2).max(5),
     effortEstimate: z.enum(["15–30 minutes", "30–60 minutes", "1–2 hours", "2+ hours"]),
     actionType: z.enum(["add-evidence", "develop-skill"]),
-  }).strict(),
-  z.object({
+  }).strict();
+
+const legacyRecommendationSchema = z.object({
     priority: z.enum(["High", "Medium", "Low"]),
     title: z.string().trim().min(1).max(120),
     details: z.string().trim().min(1).max(450),
@@ -32,8 +32,9 @@ export const recommendationSchema = z.union([
     completionChecklist: ["Describes a specific, accurate example.", "Includes only details you can verify."],
     effortEstimate: "15–30 minutes" as const,
     actionType: "add-evidence" as const,
-  })),
-]);
+  }));
+
+export const recommendationSchema = z.union([structuredRecommendationSchema, legacyRecommendationSchema]);
 
 export const analysisSchema = z.object({
   resumeQualityScore: z.number().int().min(0).max(100),

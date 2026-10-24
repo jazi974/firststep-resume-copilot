@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSafeAnalysisDiagnostic, logAnalysisDiagnostic } from "../lib/analysis-diagnostics.ts";
+import { createSafeAnalysisDiagnostic, logAnalysisDiagnostic, summarizeSchemaIssues } from "../lib/analysis-diagnostics.ts";
 
 test("diagnostics keep only allowlisted non-sensitive metadata", () => {
   const metadata = {
@@ -43,4 +43,20 @@ test("server logger writes the redacted diagnostic record", () => {
     console.error = original;
   }
   assert.deepEqual(calls, [["[analysis-diagnostic]", JSON.stringify({ category: "provider_http_error", status: 429, model: "openai/gpt-oss-20b" })]]);
+});
+test("schema diagnostics identify safe field paths and validation rules without values", () => {
+  const safe = summarizeSchemaIssues([
+    { code: "invalid_value", path: ["recommendations", 0, "effortEstimate"], values: ["15–30 minutes", "30–60 minutes"] },
+    { code: "unrecognized_keys", path: [], keys: ["a candidate private field"] },
+    { code: "invalid_type", path: ["personal private text"], expected: "string", input: "private resume detail" },
+  ]);
+  assert.deepEqual(safe, [
+    "recommendations.[].effortEstimate:invalid_value",
+    "<root>:unrecognized_keys",
+    "unknown:invalid_type",
+  ]);
+  assert.doesNotMatch(JSON.stringify(safe), /candidate private|private resume detail/);
+  const diagnostic = createSafeAnalysisDiagnostic("provider_schema_invalid", { schemaIssues: safe });
+  assert.match(String(diagnostic.schemaIssues), /recommendations/);
+  assert.doesNotMatch(JSON.stringify(diagnostic), /candidate private|private resume detail/);
 });

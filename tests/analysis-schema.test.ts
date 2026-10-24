@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { analysisSchema } from "../lib/analysis-schema.ts";
+import { analysisSchema, structuredRecommendationSchema } from "../lib/analysis-schema.ts";
 import { ANALYSIS_SYSTEM_PROMPT, buildAnalysisMessages } from "../lib/analysis-prompt.ts";
 import { groundAndRankRecommendations, sortRecommendations } from "../lib/analysis-recommendations.ts";
 import { GROQ_MAX_COMPLETION_TOKENS, inspectGroqCompletion } from "../lib/groq-completion.ts";
+import { summarizeSchemaIssues } from "../lib/analysis-diagnostics.ts";
 
 const evidenceRecommendation = {
   priority: "High",
@@ -186,3 +187,17 @@ test("rejects claim-review labels outside the approved neutral statuses", () => 
 });
 
 
+
+test("identifies ASCII-hyphen effort estimates as a likely strict-schema failure", () => {
+  const modelStyleHyphen = { ...validReport, recommendations: [{ ...evidenceRecommendation, effortEstimate: "15-30 minutes" }] };
+  const result = analysisSchema.safeParse(modelStyleHyphen);
+  assert.equal(result.success, false);
+  const direct = structuredRecommendationSchema.safeParse(modelStyleHyphen.recommendations[0]);
+  assert.equal(direct.success, false);
+  if (!direct.success) {
+    const summary = summarizeSchemaIssues(direct.error.issues);
+    assert.ok(summary.some((issue) => issue.includes("effortEstimate:invalid_value")), summary.join(","));
+  }
+  const canonical = { ...validReport, recommendations: [{ ...evidenceRecommendation, effortEstimate: "15–30 minutes" }] };
+  assert.equal(analysisSchema.safeParse(canonical).success, true);
+});

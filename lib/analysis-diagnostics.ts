@@ -18,9 +18,38 @@ type DiagnosticMetadata = {
   model?: string;
   responseLength?: number;
   finishReason?: string;
+  schemaIssues?: readonly unknown[];
 };
 
 const SAFE_FINISH_REASONS = new Set(["length", "max_tokens", "max_completion_tokens", "stop", "content_filter", "tool_calls", "function_call"]);
+const SAFE_SCHEMA_FIELDS = new Set([
+  "resumeQualityScore", "jobMatchScore", "summary", "matchedSkills", "missingSkills", "strengths", "weaknesses",
+  "claimChecks", "category", "claim", "status", "resumeSupport", "reason", "helpfulContext", "recommendations",
+  "priority", "jobRelevance", "gapImportance", "resumeEvidence", "jobDescriptionEvidence", "title", "details",
+  "whyItMatters", "steps", "draftWording", "completionChecklist", "effortEstimate", "actionType",
+]);
+const SAFE_SCHEMA_CODES = new Set([
+  "invalid_type", "too_small", "too_big", "invalid_format", "unrecognized_keys", "invalid_union", "invalid_value", "custom",
+]);
+
+/** Summarize schema paths and Zod issue codes without recording invalid values. */
+export function summarizeSchemaIssues(issues: readonly unknown[]) {
+  const summaries = new Set<string>();
+  const visit = (items: readonly unknown[]) => {
+    for (const candidate of items) {
+      if (!candidate || typeof candidate !== "object") continue;
+      const issue = candidate as { path?: unknown; code?: unknown; errors?: unknown };
+      const path = Array.isArray(issue.path) ? issue.path.map((part) =>
+        typeof part === "number" && Number.isInteger(part) ? "[]" :
+          typeof part === "string" && SAFE_SCHEMA_FIELDS.has(part) ? part : "unknown").join(".") : "";
+      const code = typeof issue.code === "string" && SAFE_SCHEMA_CODES.has(issue.code) ? issue.code : "other";
+      summaries.add(`${path || "<root>"}:${code}`);
+      if (Array.isArray(issue.errors)) for (const nested of issue.errors) if (Array.isArray(nested)) visit(nested);
+    }
+  };
+  visit(issues);
+  return Array.from(summaries).slice(0, 8);
+}
 
 /** Return only explicitly allowlisted, non-content metadata for server logs. */
 export function createSafeAnalysisDiagnostic(category: AnalysisDiagnosticCategory, metadata: DiagnosticMetadata = {}) {
@@ -31,6 +60,12 @@ export function createSafeAnalysisDiagnostic(category: AnalysisDiagnosticCategor
   if (metadata.finishReason) {
     const reason = metadata.finishReason.toLowerCase();
     safe.finishReason = SAFE_FINISH_REASONS.has(reason) ? reason : "other";
+  }
+  if (metadata.schemaIssues?.length) {
+    const issues = metadata.schemaIssues.filter((issue): issue is string => typeof issue === "string")
+      .filter((issue) => /^[A-Za-z.[\]<>]+:(invalid_type|too_small|too_big|invalid_format|unrecognized_keys|invalid_union|invalid_value|custom|other)$/.test(issue))
+      .slice(0, 8);
+    if (issues.length) safe.schemaIssues = issues.join(",");
   }
   return safe;
 }
