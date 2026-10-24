@@ -15,6 +15,7 @@ import {
   validateAnalysisTextLimits,
 } from "../../../lib/api-protection";
 import { mapGroqProviderError } from "../../../lib/groq-errors";
+import { logAnalysisDiagnostic } from "../../../lib/analysis-diagnostics";
 import { isResumeFileTooLarge, MAX_ANALYSIS_REQUEST_BYTES, MAX_RESUME_FILE_BYTES } from "../../../lib/upload-limits";
 
 export const runtime = "nodejs";
@@ -61,6 +62,7 @@ export async function POST(request: Request) {
 
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) {
+    logAnalysisDiagnostic("configuration_missing_api_key");
     return jsonError("Resume analysis is not configured. Add GROQ_API_KEY to the server environment and restart the app.", 503);
   }
 
@@ -133,8 +135,9 @@ export async function POST(request: Request) {
   }
 
   const model = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
+  let response: Response;
   try {
-    const response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
+    response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -148,8 +151,15 @@ export async function POST(request: Request) {
         messages: buildAnalysisMessages({ resumeText, jobTitle, company, jobDescription }),
       }),
     });
+  } catch (error) {
+    const timedOut = error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name);
+    logAnalysisDiagnostic(timedOut ? "provider_timeout" : "provider_network_error", { model });
+    return jsonError("We could not reach Groq to complete the analysis. Please try again in a moment.", 502);
+  }
 
+  try {
     if (!response.ok) {
+      logAnalysisDiagnostic("provider_http_error", { status: response.status, model });
       const provider = await readProviderError(response);
       const mapped = mapGroqProviderError(response.status, provider.code, provider.type, provider.message);
       return jsonError(mapped.message, mapped.status);
@@ -159,14 +169,17 @@ export async function POST(request: Request) {
     try {
       completion = await response.json() as { choices?: { finish_reason?: unknown; message?: { content?: unknown } }[] };
     } catch {
+      logAnalysisDiagnostic("provider_unreadable_response", { status: response.status, model });
       return jsonError("Groq returned an unreadable response. Please try again.", 502);
     }
     const choice = completion.choices?.[0];
     const inspected = inspectGroqCompletion(choice?.finish_reason, choice?.message?.content);
     if (inspected.kind === "token-limit") {
+      logAnalysisDiagnostic("provider_truncated_output", { model, responseLength: typeof choice?.message?.content === "string" ? choice.message.content.length : 0, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined });
       return jsonError("Groq stopped before finishing the report because it reached the output limit. Please retry; if this continues, shorten the resume or job description.", 502);
     }
     if (inspected.kind === "empty") {
+      logAnalysisDiagnostic("provider_empty_output", { model, responseLength: 0, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined });
       return jsonError("The analysis response was empty or incomplete. Please try again.", 502);
     }
     const raw = inspected.content;
@@ -174,10 +187,14 @@ export async function POST(request: Request) {
     try {
       decoded = JSON.parse(raw);
     } catch {
+      logAnalysisDiagnostic("provider_invalid_json", { model, responseLength: raw.length, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined });
       return jsonError("The analysis response was incomplete or unreadable. Shorten the resume or job description and try again.", 502);
     }
     const parsed = analysisSchema.safeParse(decoded);
-    if (!parsed.success) return jsonError("The analysis response did not contain a complete readable report. Shorten the resume or job description and try again.", 502);
+    if (!parsed.success) {
+      logAnalysisDiagnostic("provider_schema_invalid", { model, responseLength: raw.length, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined });
+      return jsonError("The analysis response did not contain a complete readable report. Shorten the resume or job description and try again.", 502);
+    }
 
     if (!jobDescription && (parsed.data.jobMatchScore !== null || parsed.data.missingSkills.length > 0)) {
       parsed.data.jobMatchScore = null;
@@ -185,6 +202,7 @@ export async function POST(request: Request) {
     }
     parsed.data.recommendations = groundAndRankRecommendations(parsed.data.recommendations, resumeText, jobDescription);
     if (parsed.data.recommendations.length === 0) {
+      logAnalysisDiagnostic("provider_ungrounded_recommendations", { model, responseLength: raw.length });
       return jsonError("The analysis did not include recommendations tied to text in your resume or job description. Please try again with a text-based resume and a more specific job description.", 502);
     }
 
@@ -196,6 +214,7 @@ export async function POST(request: Request) {
       mode: jobDescription ? "job-match" : "general-review",
     });
   } catch {
+    logAnalysisDiagnostic("unexpected_error", { model });
     return jsonError("We could not reach Groq to complete the analysis. Please try again in a moment.", 502);
   }
 }
