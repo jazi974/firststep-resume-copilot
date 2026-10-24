@@ -97,7 +97,3 @@ export function sortRecommendations<T extends { priority: Priority }>(recommenda
   const priorityOrder: Record<Priority, number> = { High: 0, Medium: 1, Low: 2 };
   return [...recommendations].sort((a, b) => priorityOrder[a.priority] - priorityOrder[b.priority]);
 }
-
-export function isCompletionTokenLimit(finishReason: unknown) {
-  return typeof finishReason === "string" && ["length", "max_tokens", "max_completion_tokens"].includes(finishReason.toLowerCase());
-}

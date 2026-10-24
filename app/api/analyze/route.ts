@@ -1,5 +1,6 @@
 import { analysisSchema } from "../../../lib/analysis-schema";
-import { groundAndRankRecommendations, isCompletionTokenLimit } from "../../../lib/analysis-recommendations";
+import { groundAndRankRecommendations } from "../../../lib/analysis-recommendations";
+import { GROQ_MAX_COMPLETION_TOKENS, inspectGroqCompletion } from "../../../lib/groq-completion";
 import { buildAnalysisMessages } from "../../../lib/analysis-prompt";
 import { getOptionalTextFields } from "../../../lib/analysis-request";
 import { extractResumeText } from "../../../lib/extract-resume";
@@ -142,7 +143,7 @@ export async function POST(request: Request) {
       signal: AbortSignal.timeout(55_000),
       body: JSON.stringify({
         model,
-        max_completion_tokens: 2400,
+        max_completion_tokens: GROQ_MAX_COMPLETION_TOKENS,
         response_format: { type: "json_object" },
         messages: buildAnalysisMessages({ resumeText, jobTitle, company, jobDescription }),
       }),
@@ -161,11 +162,14 @@ export async function POST(request: Request) {
       return jsonError("Groq returned an unreadable response. Please try again.", 502);
     }
     const choice = completion.choices?.[0];
-    if (isCompletionTokenLimit(choice?.finish_reason)) {
-      return jsonError("The analysis report exceeded its response limit. Shorten the resume or job description and try again.", 502);
+    const inspected = inspectGroqCompletion(choice?.finish_reason, choice?.message?.content);
+    if (inspected.kind === "token-limit") {
+      return jsonError("Groq stopped before finishing the report because it reached the output limit. Please retry; if this continues, shorten the resume or job description.", 502);
     }
-    const raw = choice?.message?.content;
-    if (typeof raw !== "string" || !raw.trim()) return jsonError("The analysis response was empty or incomplete. Shorten the resume or job description and try again.", 502);
+    if (inspected.kind === "empty") {
+      return jsonError("The analysis response was empty or incomplete. Please try again.", 502);
+    }
+    const raw = inspected.content;
     let decoded: unknown;
     try {
       decoded = JSON.parse(raw);

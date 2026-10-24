@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { analysisSchema } from "../lib/analysis-schema.ts";
 import { ANALYSIS_SYSTEM_PROMPT, buildAnalysisMessages } from "../lib/analysis-prompt.ts";
-import { groundAndRankRecommendations, isCompletionTokenLimit, sortRecommendations } from "../lib/analysis-recommendations.ts";
+import { groundAndRankRecommendations, sortRecommendations } from "../lib/analysis-recommendations.ts";
+import { GROQ_MAX_COMPLETION_TOKENS, inspectGroqCompletion } from "../lib/groq-completion.ts";
 
 const evidenceRecommendation = {
   priority: "High",
@@ -163,11 +164,20 @@ test("ranks recommendations deterministically by role relevance, gap importance,
   assert.match(sorted[0].draftWording, /\[Add a specific example/);
 });
 
-test("recognizes completion-token exhaustion for a clear client error without retry", () => {
-  assert.equal(isCompletionTokenLimit("length"), true);
-  assert.equal(isCompletionTokenLimit("max_completion_tokens"), true);
-  assert.equal(isCompletionTokenLimit("stop"), false);
-  assert.equal(isCompletionTokenLimit(undefined), false);
+test("uses a completion budget above the previous truncating cap and within the model limit", () => {
+  assert.equal(GROQ_MAX_COMPLETION_TOKENS, 16_384);
+  assert.ok(GROQ_MAX_COMPLETION_TOKENS > 2_400);
+  assert.ok(GROQ_MAX_COMPLETION_TOKENS < 65_536);
+});
+
+test("detects truncated, empty, and complete Groq response states without accepting partial JSON", () => {
+  assert.deepEqual(inspectGroqCompletion("length", '{"resumeQualityScore": 70'), { kind: "token-limit" });
+  assert.deepEqual(inspectGroqCompletion("stop", "  "), { kind: "empty" });
+  const complete = inspectGroqCompletion("stop", JSON.stringify(validReport));
+  assert.equal(complete.kind, "content");
+  if (complete.kind === "content") {
+    assert.equal(analysisSchema.safeParse(JSON.parse(complete.content)).success, true);
+  }
 });
 
 test("rejects claim-review labels outside the approved neutral statuses", () => {
