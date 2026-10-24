@@ -25,6 +25,7 @@ type DiagnosticMetadata = {
   rejectedNoAnchor?: number;
   resumeQuoteMismatchCount?: number;
   jobDescriptionQuoteMismatchCount?: number;
+  recommendationUnexpectedKeys?: readonly unknown[];
 };
 
 const SAFE_FINISH_REASONS = new Set(["length", "max_tokens", "max_completion_tokens", "stop", "content_filter", "tool_calls", "function_call"]);
@@ -57,6 +58,28 @@ export function summarizeSchemaIssues(issues: readonly unknown[]) {
   return Array.from(summaries).slice(0, 8);
 }
 
+const CANONICAL_RECOMMENDATION_KEYS = new Set([
+  "priority", "jobRelevance", "gapImportance", "resumeEvidence", "jobDescriptionEvidence", "title", "details",
+  "whyItMatters", "steps", "draftWording", "completionChecklist", "effortEstimate", "actionType",
+]);
+const KNOWN_RECOMMENDATION_ALIASES = new Set([
+  "completionChecks", "actionSteps", "suggestedWording", "estimatedEffort", "evidence", "rationale", "gap", "skillGap", "impact", "nextSteps",
+]);
+
+/** Report only known recommendation-key aliases; ignore arbitrary keys and every field value. */
+export function summarizeUnexpectedRecommendationKeys(decoded: unknown) {
+  if (!decoded || typeof decoded !== "object" || !("recommendations" in decoded)) return [] as string[];
+  const recommendations = (decoded as { recommendations?: unknown }).recommendations;
+  if (!Array.isArray(recommendations)) return [] as string[];
+  const found = new Set<string>();
+  for (const recommendation of recommendations) {
+    if (!recommendation || typeof recommendation !== "object" || Array.isArray(recommendation)) continue;
+    for (const key of Object.keys(recommendation)) {
+      if (!CANONICAL_RECOMMENDATION_KEYS.has(key) && KNOWN_RECOMMENDATION_ALIASES.has(key)) found.add(key);
+    }
+  }
+  return Array.from(found).slice(0, 8);
+}
 /** Return only explicitly allowlisted, non-content metadata for server logs. */
 export function createSafeAnalysisDiagnostic(category: AnalysisDiagnosticCategory, metadata: DiagnosticMetadata = {}) {
   const safe: Record<string, string | number> = { category };
@@ -80,7 +103,12 @@ export function createSafeAnalysisDiagnostic(category: AnalysisDiagnosticCategor
     const count = metadata[key];
     if (Number.isInteger(count) && count! >= 0 && count! <= 5) safe[key] = count!;
   }
-  return safe;
+  if (metadata.recommendationUnexpectedKeys?.length) {
+    const keys = metadata.recommendationUnexpectedKeys
+      .filter((key): key is string => typeof key === "string" && KNOWN_RECOMMENDATION_ALIASES.has(key))
+      .slice(0, 8);
+    if (keys.length) safe.recommendationUnexpectedKeys = keys.join(",");
+  }  return safe;
 }
 
 export function logAnalysisDiagnostic(category: AnalysisDiagnosticCategory, metadata: DiagnosticMetadata = {}) {

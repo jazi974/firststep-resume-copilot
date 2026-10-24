@@ -49,6 +49,7 @@ test("rejects invalid scores, unknown output fields, and malformed action-plan f
   assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, effortEstimate: "sometime" }] }).success, false);
   assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, steps: ["Only one step"] }] }).success, false);
   assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, priority: "Urgent" }] }).success, false);
+  assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, completionChecks: ["Complete the edit"] }] }).success, false);
 });
 
 test("rejects incomplete legacy recommendation objects instead of manufacturing report data", () => {
@@ -219,6 +220,7 @@ test("reproduces mismatched title and helpfulContext shapes and accepts the cano
   assert.match(ANALYSIS_SYSTEM_PROMPT, /Do not add a root-level title/);
   assert.match(ANALYSIS_SYSTEM_PROMPT, /helpfulContext \(one string, not an array or object\)/);
   assert.match(ANALYSIS_SYSTEM_PROMPT, /title is a plain string, never an object/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /completionChecklist \(not completionChecks\)/);
 });
 test("accepts a legitimate resume and job-description grounded recommendation with clean diagnostics", () => {
   const job = "The role needs data-backed process improvement and reporting.";

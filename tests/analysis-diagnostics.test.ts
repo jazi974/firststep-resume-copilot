@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createSafeAnalysisDiagnostic, logAnalysisDiagnostic, summarizeSchemaIssues } from "../lib/analysis-diagnostics.ts";
+import { createSafeAnalysisDiagnostic, logAnalysisDiagnostic, summarizeSchemaIssues, summarizeUnexpectedRecommendationKeys } from "../lib/analysis-diagnostics.ts";
 
 test("diagnostics keep only allowlisted non-sensitive metadata", () => {
   const metadata = {
@@ -94,4 +94,26 @@ test("grounding diagnostics expose only bounded reason codes and aggregate count
     groundingReason: "private provider message" as never,
   });
   assert.deepEqual(rejectedCount, { category: "provider_ungrounded_recommendations" });
+});
+test("reports known unexpected recommendation aliases without logging arbitrary keys or values", () => {
+  const synthetic = {
+    title: { text: "private root value" },
+    recommendations: [{
+      completionChecks: ["private resume wording", "private job wording"],
+      confidentialCandidateField: "private personal data",
+    }],
+  };
+  const unexpected = summarizeUnexpectedRecommendationKeys(synthetic);
+  assert.deepEqual(unexpected, ["completionChecks"]);
+  const diagnostic = createSafeAnalysisDiagnostic("provider_schema_invalid", {
+    recommendationUnexpectedKeys: unexpected,
+    resumeText: "private resume text",
+    jobDescription: "private job description",
+    apiKey: "secret",
+  } as unknown as Parameters<typeof createSafeAnalysisDiagnostic>[1]);
+  assert.deepEqual(diagnostic, {
+    category: "provider_schema_invalid",
+    recommendationUnexpectedKeys: "completionChecks",
+  });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private|secret|confidentialCandidateField/);
 });

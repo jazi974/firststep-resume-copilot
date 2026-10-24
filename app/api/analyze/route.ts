@@ -15,7 +15,7 @@ import {
   validateAnalysisTextLimits,
 } from "../../../lib/api-protection";
 import { mapGroqProviderError } from "../../../lib/groq-errors";
-import { logAnalysisDiagnostic, summarizeSchemaIssues } from "../../../lib/analysis-diagnostics";
+import { logAnalysisDiagnostic, summarizeSchemaIssues, summarizeUnexpectedRecommendationKeys } from "../../../lib/analysis-diagnostics";
 import { isResumeFileTooLarge, MAX_ANALYSIS_REQUEST_BYTES, MAX_RESUME_FILE_BYTES } from "../../../lib/upload-limits";
 
 export const runtime = "nodejs";
@@ -193,7 +193,7 @@ export async function POST(request: Request) {
     const parsed = analysisSchema.safeParse(decoded);
     if (!parsed.success) {
       const schemaIssues = summarizeSchemaIssues(parsed.error.issues);
-      logAnalysisDiagnostic("provider_schema_invalid", { model, responseLength: raw.length, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined, schemaIssues });
+      logAnalysisDiagnostic("provider_schema_invalid", { model, responseLength: raw.length, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined, schemaIssues, recommendationUnexpectedKeys: summarizeUnexpectedRecommendationKeys(decoded) });
       return jsonError("The analysis response did not contain a complete readable report. Shorten the resume or job description and try again.", 502);
     }
 
