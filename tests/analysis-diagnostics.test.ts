@@ -60,3 +60,38 @@ test("schema diagnostics identify safe field paths and validation rules without 
   assert.match(String(diagnostic.schemaIssues), /recommendations/);
   assert.doesNotMatch(JSON.stringify(diagnostic), /candidate private|private resume detail/);
 });
+test("grounding diagnostics expose only bounded reason codes and aggregate counts", () => {
+  const metadata = {
+    model: "openai/gpt-oss-20b",
+    responseLength: 8632,
+    groundingReason: "no_exact_source_evidence",
+    candidateCount: 3,
+    groundedCount: 0,
+    rejectedNoEvidence: 2,
+    rejectedNoAnchor: 1,
+    resumeQuoteMismatchCount: 2,
+    jobDescriptionQuoteMismatchCount: 1,
+    resumeText: "private resume content",
+    jobDescription: "private job posting",
+    apiKey: "secret",
+  } as unknown as Parameters<typeof createSafeAnalysisDiagnostic>[1];
+  const diagnostic = createSafeAnalysisDiagnostic("provider_ungrounded_recommendations", metadata);
+  assert.deepEqual(diagnostic, {
+    category: "provider_ungrounded_recommendations",
+    responseLength: 8632,
+    model: "openai/gpt-oss-20b",
+    groundingReason: "no_exact_source_evidence",
+    candidateCount: 3,
+    rejectedNoEvidence: 2,
+    rejectedNoAnchor: 1,
+    resumeQuoteMismatchCount: 2,
+    jobDescriptionQuoteMismatchCount: 1,
+  });
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private resume|private job|secret/);
+  const rejectedCount = createSafeAnalysisDiagnostic("provider_ungrounded_recommendations", {
+    candidateCount: 6,
+    rejectedNoEvidence: -1,
+    groundingReason: "private provider message" as never,
+  });
+  assert.deepEqual(rejectedCount, { category: "provider_ungrounded_recommendations" });
+});

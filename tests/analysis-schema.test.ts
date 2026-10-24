@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { analysisSchema, recommendationSchema } from "../lib/analysis-schema.ts";
 import { ANALYSIS_SYSTEM_PROMPT, buildAnalysisMessages } from "../lib/analysis-prompt.ts";
-import { groundAndRankRecommendations, sortRecommendations } from "../lib/analysis-recommendations.ts";
+import { analyzeAndRankRecommendations, groundAndRankRecommendations, sortRecommendations } from "../lib/analysis-recommendations.ts";
 import { GROQ_MAX_COMPLETION_TOKENS, inspectGroqCompletion } from "../lib/groq-completion.ts";
 import { summarizeSchemaIssues } from "../lib/analysis-diagnostics.ts";
 
@@ -219,4 +219,60 @@ test("reproduces mismatched title and helpfulContext shapes and accepts the cano
   assert.match(ANALYSIS_SYSTEM_PROMPT, /Do not add a root-level title/);
   assert.match(ANALYSIS_SYSTEM_PROMPT, /helpfulContext \(one string, not an array or object\)/);
   assert.match(ANALYSIS_SYSTEM_PROMPT, /title is a plain string, never an object/);
+});
+test("accepts a legitimate resume and job-description grounded recommendation with clean diagnostics", () => {
+  const job = "The role needs data-backed process improvement and reporting.";
+  const result = analyzeAndRankRecommendations([evidenceRecommendation], explainedResume, job);
+  assert.equal(result.recommendations.length, 1);
+  assert.deepEqual(result.diagnostics, {
+    candidateCount: 1,
+    groundedCount: 1,
+    rejectedNoEvidence: 0,
+    rejectedNoAnchor: 0,
+    resumeQuoteMismatchCount: 0,
+    jobDescriptionQuoteMismatchCount: 0,
+    rejectionReason: null,
+  });
+});
+
+test("distinguishes missing exact quotes from an exact quote without a matching action anchor", () => {
+  const falseQuote = {
+    ...evidenceRecommendation,
+    resumeEvidence: "Invented quotation absent from resume",
+    jobDescriptionEvidence: null,
+  };
+  const noQuoteMatch = analyzeAndRankRecommendations([falseQuote], explainedResume, "");
+  assert.deepEqual(noQuoteMatch.recommendations, []);
+  assert.equal(noQuoteMatch.diagnostics.rejectionReason, "no_exact_source_evidence");
+  assert.equal(noQuoteMatch.diagnostics.resumeQuoteMismatchCount, 1);
+  assert.equal(noQuoteMatch.diagnostics.rejectedNoEvidence, 1);
+
+  const unrelatedAction = {
+    ...evidenceRecommendation,
+    title: "Improve your resume",
+    details: "Add more detail and use action verbs.",
+    resumeEvidence: "Built a weekly Excel dashboard",
+    jobDescriptionEvidence: null,
+  };
+  const noAnchor = analyzeAndRankRecommendations([unrelatedAction], explainedResume, "");
+  assert.deepEqual(noAnchor.recommendations, []);
+  assert.equal(noAnchor.diagnostics.rejectionReason, "no_relevant_anchor");
+  assert.equal(noAnchor.diagnostics.rejectedNoAnchor, 1);
+  assert.equal(noAnchor.diagnostics.resumeQuoteMismatchCount, 0);
+});
+
+test("classifies a batch containing both evidence-quote and anchor failures as mixed", () => {
+  const wrongQuote = { ...evidenceRecommendation, resumeEvidence: "Not in the source", jobDescriptionEvidence: null };
+  const noAnchor = {
+    ...evidenceRecommendation,
+    title: "Improve your resume",
+    details: "Add more detail and use action verbs.",
+    resumeEvidence: "Built a weekly Excel dashboard",
+    jobDescriptionEvidence: null,
+  };
+  const result = analyzeAndRankRecommendations([wrongQuote, noAnchor], explainedResume, "");
+  assert.deepEqual(result.recommendations, []);
+  assert.equal(result.diagnostics.rejectionReason, "mixed_rejections");
+  assert.equal(result.diagnostics.rejectedNoEvidence, 1);
+  assert.equal(result.diagnostics.rejectedNoAnchor, 1);
 });

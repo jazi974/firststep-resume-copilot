@@ -19,6 +19,12 @@ type DiagnosticMetadata = {
   responseLength?: number;
   finishReason?: string;
   schemaIssues?: readonly unknown[];
+  groundingReason?: "no_exact_source_evidence" | "no_relevant_anchor" | "mixed_rejections";
+  candidateCount?: number;
+  rejectedNoEvidence?: number;
+  rejectedNoAnchor?: number;
+  resumeQuoteMismatchCount?: number;
+  jobDescriptionQuoteMismatchCount?: number;
 };
 
 const SAFE_FINISH_REASONS = new Set(["length", "max_tokens", "max_completion_tokens", "stop", "content_filter", "tool_calls", "function_call"]);
@@ -66,6 +72,13 @@ export function createSafeAnalysisDiagnostic(category: AnalysisDiagnosticCategor
       .filter((issue) => /^[A-Za-z.[\]<>]+:(invalid_type|too_small|too_big|invalid_format|unrecognized_keys|invalid_union|invalid_value|custom|other)$/.test(issue))
       .slice(0, 8);
     if (issues.length) safe.schemaIssues = issues.join(",");
+  }
+  if (metadata.groundingReason && ["no_exact_source_evidence", "no_relevant_anchor", "mixed_rejections"].includes(metadata.groundingReason)) {
+    safe.groundingReason = metadata.groundingReason;
+  }
+  for (const key of ["candidateCount", "rejectedNoEvidence", "rejectedNoAnchor", "resumeQuoteMismatchCount", "jobDescriptionQuoteMismatchCount"] as const) {
+    const count = metadata[key];
+    if (Number.isInteger(count) && count! >= 0 && count! <= 5) safe[key] = count!;
   }
   return safe;
 }

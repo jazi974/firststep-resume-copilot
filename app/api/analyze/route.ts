@@ -1,5 +1,5 @@
 import { analysisSchema } from "../../../lib/analysis-schema";
-import { groundAndRankRecommendations } from "../../../lib/analysis-recommendations";
+import { analyzeAndRankRecommendations } from "../../../lib/analysis-recommendations";
 import { GROQ_MAX_COMPLETION_TOKENS, inspectGroqCompletion } from "../../../lib/groq-completion";
 import { buildAnalysisMessages } from "../../../lib/analysis-prompt";
 import { getOptionalTextFields } from "../../../lib/analysis-request";
@@ -201,9 +201,20 @@ export async function POST(request: Request) {
       parsed.data.jobMatchScore = null;
       parsed.data.missingSkills = [];
     }
-    parsed.data.recommendations = groundAndRankRecommendations(parsed.data.recommendations, resumeText, jobDescription);
+    const recommendationResult = analyzeAndRankRecommendations(parsed.data.recommendations, resumeText, jobDescription);
+    parsed.data.recommendations = recommendationResult.recommendations;
     if (parsed.data.recommendations.length === 0) {
-      logAnalysisDiagnostic("provider_ungrounded_recommendations", { model, responseLength: raw.length });
+      const { diagnostics } = recommendationResult;
+      logAnalysisDiagnostic("provider_ungrounded_recommendations", {
+        model,
+        responseLength: raw.length,
+        groundingReason: diagnostics.rejectionReason ?? undefined,
+        candidateCount: diagnostics.candidateCount,
+        rejectedNoEvidence: diagnostics.rejectedNoEvidence,
+        rejectedNoAnchor: diagnostics.rejectedNoAnchor,
+        resumeQuoteMismatchCount: diagnostics.resumeQuoteMismatchCount,
+        jobDescriptionQuoteMismatchCount: diagnostics.jobDescriptionQuoteMismatchCount,
+      });
       return jsonError("The analysis did not include recommendations tied to text in your resume or job description. Please try again with a text-based resume and a more specific job description.", 502);
     }
 

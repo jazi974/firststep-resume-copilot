@@ -12,13 +12,25 @@ type RecommendationSignals = {
   draftWording: string;
 };
 
+export type GroundingRejectionReason = "no_exact_source_evidence" | "no_relevant_anchor" | "mixed_rejections";
+export type GroundingDiagnostics = {
+  candidateCount: number;
+  groundedCount: number;
+  rejectedNoEvidence: number;
+  rejectedNoAnchor: number;
+  resumeQuoteMismatchCount: number;
+  jobDescriptionQuoteMismatchCount: number;
+  rejectionReason: GroundingRejectionReason | null;
+};
+
 function normalizeEvidence(value: string) {
   return value.replace(/\s+/g, " ").trim().toLocaleLowerCase();
 }
 
-function exactSourceQuote(quote: string | null, source: string) {
-  if (!quote?.trim()) return null;
-  return normalizeEvidence(source).includes(normalizeEvidence(quote)) ? quote.trim() : null;
+function validateSourceQuote(quote: string | null, source: string) {
+  if (!quote?.trim()) return { evidence: null, mismatch: false };
+  const found = normalizeEvidence(source).includes(normalizeEvidence(quote));
+  return { evidence: found ? quote.trim() : null, mismatch: !found };
 }
 
 function hasRelevantAnchor(item: RecommendationSignals, resumeEvidence: string | null, jobDescriptionEvidence: string | null) {
@@ -45,19 +57,41 @@ function priorityForScore(score: number): Priority {
   return "Low";
 }
 
-/** Validate evidence anchors, replace free-form drafts with safe source-grounded text, and rank deterministically. */
-export function groundAndRankRecommendations<T extends RecommendationSignals>(
+/** Validate quotes and textual anchors, then rank accepted items with safe aggregate diagnostics. */
+export function analyzeAndRankRecommendations<T extends RecommendationSignals>(
   recommendations: T[],
   resumeText: string,
   jobDescription: string,
 ) {
-  const grounded = recommendations.flatMap((item) => {
-    const resumeEvidence = exactSourceQuote(item.resumeEvidence, resumeText);
-    const jobDescriptionEvidence = jobDescription
-      ? exactSourceQuote(item.jobDescriptionEvidence, jobDescription)
-      : null;
+  const diagnostics: GroundingDiagnostics = {
+    candidateCount: recommendations.length,
+    groundedCount: 0,
+    rejectedNoEvidence: 0,
+    rejectedNoAnchor: 0,
+    resumeQuoteMismatchCount: 0,
+    jobDescriptionQuoteMismatchCount: 0,
+    rejectionReason: null,
+  };
 
-    if ((!resumeEvidence && !jobDescriptionEvidence) || !hasRelevantAnchor(item, resumeEvidence, jobDescriptionEvidence)) return [];
+  const grounded = recommendations.flatMap((item) => {
+    const resumeQuote = validateSourceQuote(item.resumeEvidence, resumeText);
+    const jobDescriptionQuote = jobDescription
+      ? validateSourceQuote(item.jobDescriptionEvidence, jobDescription)
+      : { evidence: null, mismatch: false };
+
+    if (resumeQuote.mismatch) diagnostics.resumeQuoteMismatchCount += 1;
+    if (jobDescriptionQuote.mismatch) diagnostics.jobDescriptionQuoteMismatchCount += 1;
+
+    const resumeEvidence = resumeQuote.evidence;
+    const jobDescriptionEvidence = jobDescriptionQuote.evidence;
+    if (!resumeEvidence && !jobDescriptionEvidence) {
+      diagnostics.rejectedNoEvidence += 1;
+      return [];
+    }
+    if (!hasRelevantAnchor(item, resumeEvidence, jobDescriptionEvidence)) {
+      diagnostics.rejectedNoAnchor += 1;
+      return [];
+    }
 
     const jobRelevance = !jobDescription
       ? "general" as const
@@ -80,16 +114,34 @@ export function groundAndRankRecommendations<T extends RecommendationSignals>(
       priority: item.priority,
     };
     const score = recommendationScore(groundedItem);
+    diagnostics.groundedCount += 1;
     return [{ ...groundedItem, priority: priorityForScore(score), score }];
   });
 
-  return grounded
+  if (diagnostics.groundedCount === 0) {
+    diagnostics.rejectionReason = diagnostics.rejectedNoEvidence > 0 && diagnostics.rejectedNoAnchor > 0
+      ? "mixed_rejections"
+      : diagnostics.rejectedNoEvidence > 0 ? "no_exact_source_evidence" : "no_relevant_anchor";
+  }
+
+  const ranked = grounded
     .map((item, index) => ({ item, index }))
     .sort((a, b) => b.item.score - a.item.score || a.index - b.index)
     .map(({ item }) => {
       const { score: _score, ...recommendation } = item;
       return recommendation;
     });
+
+  return { recommendations: ranked, diagnostics };
+}
+
+/** Validate and rank grounded recommendations. */
+export function groundAndRankRecommendations<T extends RecommendationSignals>(
+  recommendations: T[],
+  resumeText: string,
+  jobDescription: string,
+) {
+  return analyzeAndRankRecommendations(recommendations, resumeText, jobDescription).recommendations;
 }
 
 /** Compatibility helper for callers that only need the legacy priority order. */
