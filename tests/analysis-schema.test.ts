@@ -1,7 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { analysisSchema } from "../lib/analysis-schema.ts";
+import { ANALYSIS_SYSTEM_PROMPT, buildAnalysisMessages } from "../lib/analysis-prompt.ts";
+import { groundAndRankRecommendations, isCompletionTokenLimit, sortRecommendations } from "../lib/analysis-recommendations.ts";
 
+const evidenceRecommendation = {
+  priority: "High",
+  jobRelevance: "high",
+  gapImportance: "high",
+  resumeEvidence: "weekly Excel dashboard",
+  jobDescriptionEvidence: "data-backed process improvement",
+  title: "Show the reporting work behind your process improvement",
+  details: "The resume names an improvement but does not explain the baseline or how it was measured.",
+  whyItMatters: "The target operations role asks for data-backed process improvement.",
+  steps: ["Check your project notes for the original processing time.", "Add the comparison period and how you measured the change."],
+  draftWording: "Reviewed [workflow] using [tool actually used] and reduced processing time from [verified baseline] to [verified result] over [period].",
+  completionChecklist: ["Includes a comparable baseline and period.", "Names only tools and actions you actually used."],
+  effortEstimate: "30–60 minutes",
+  actionType: "add-evidence",
+} as const;
 const validReport = {
   resumeQualityScore: 74,
   jobMatchScore: 81,
@@ -10,21 +27,152 @@ const validReport = {
   missingSkills: ["Accessibility"],
   strengths: ["The project section names tools and responsibilities."],
   weaknesses: ["Several bullets do not explain outcomes."],
-  recommendations: [{ priority: "High", title: "Clarify the project outcome", details: "Add a measurable outcome only if you can verify it from your experience." }],
+  claimChecks: [],
+  recommendations: [evidenceRecommendation],
 };
 
-test("accepts a structured role-specific analysis", () => {
+const rahulResume = "Rahul Verma — Growth Analyst. Increased revenue 950% in 3 weeks. Saved $4.8M. Led a global team of 200. AWS Certified Architect. Designed a platform serving 500 million users. No baseline, calculation method, team responsibilities, certification issuer/date, or architecture scope is included.";
+const explainedResume = "Maya Rao — Operations Analyst. Built a weekly Excel dashboard using the existing sales export. Over six months, the team reduced average order-processing time from 5 days to 4 days; I documented the baseline and compared the same workflow before and after rollout.";
+
+test("accepts structured role-specific analysis while preserving existing fields and claim reviews", () => {
   assert.equal(analysisSchema.safeParse(validReport).success, true);
-});
-
-test("accepts general feedback without a job match score", () => {
   assert.equal(analysisSchema.safeParse({ ...validReport, jobMatchScore: null, missingSkills: [] }).success, true);
+  const withClaimReview = { ...validReport, claimChecks: [{ category: "Metric", claim: "Revenue increased 950%", status: "Needs verification", resumeSupport: "The resume states this metric.", reason: "No baseline is provided.", helpfulContext: "Add the source and baseline if accurate." }] };
+  assert.equal(analysisSchema.safeParse(withClaimReview).success, true);
 });
 
-test("rejects scores outside the supported range", () => {
+test("rejects invalid scores, unknown output fields, and malformed action-plan fields", () => {
   assert.equal(analysisSchema.safeParse({ ...validReport, resumeQualityScore: 101 }).success, false);
+  assert.equal(analysisSchema.safeParse({ ...validReport, fabricatedExperience: "leadership" }).success, false);
+  assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, effortEstimate: "sometime" }] }).success, false);
+  assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, steps: ["Only one step"] }] }).success, false);
+  assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, priority: "Urgent" }] }).success, false);
 });
 
-test("rejects unsupported response fields", () => {
-  assert.equal(analysisSchema.safeParse({ ...validReport, fabricatedExperience: "leadership" }).success, false);
+test("normalizes legacy recommendation objects without dropping the existing details field", () => {
+  const legacy = { ...validReport, recommendations: [{ priority: "Medium", title: "Clarify project scope", details: "The project scope is not stated." }] };
+  const parsed = analysisSchema.parse(legacy);
+  assert.equal(parsed.recommendations[0].details, "The project scope is not stated.");
+  assert.match(parsed.recommendations[0].draftWording, /\[Add a factual example/);
+  assert.equal(parsed.recommendations[0].resumeEvidence, null);
+  assert.equal(parsed.recommendations[0].actionType, "add-evidence");
 });
+
+test("sorts recommendations from High to Medium to Low while preserving ties", () => {
+  const items: Array<{ priority: "High" | "Medium" | "Low"; title: string }> = [
+    { ...evidenceRecommendation, priority: "Low", title: "Low" },
+    { ...evidenceRecommendation, priority: "High", title: "High one" },
+    { ...evidenceRecommendation, priority: "High", title: "High two" },
+    { ...evidenceRecommendation, priority: "Medium", title: "Medium" },
+  ];
+  assert.deepEqual(sortRecommendations(items).map((item) => item.title), ["High one", "High two", "Medium", "Low"]);
+});
+
+test("Rahul Verma's unsupported claims are reviewed neutrally without forcing the job-match score down", () => {
+  const rahulReport = {
+    ...validReport,
+    jobMatchScore: 81,
+    claimChecks: [
+      { category: "Metric", claim: "Increased revenue 950% in 3 weeks", status: "Needs verification", resumeSupport: "The resume states a 950% revenue increase over three weeks.", reason: "No baseline, source, denominator, or attribution is provided.", helpfulContext: "If accurate, add the baseline, measurement source, period, and your specific contribution." },
+      { category: "Leadership", claim: "Led a global team of 200", status: "Insufficient supporting detail", resumeSupport: "The resume states a global team size of 200.", reason: "Team scope, responsibilities, and the candidate's role are not described.", helpfulContext: "If accurate, clarify reporting or project scope, responsibilities, and timeframe." },
+      { category: "Certification", claim: "AWS Certified Architect", status: "Needs verification", resumeSupport: "The resume names an AWS architect certification.", reason: "The exact credential and current status are not specified.", helpfulContext: "If accurate, give the official credential name, issuer, and current status or date." },
+      { category: "Technical claim", claim: "Designed a platform serving 500 million users", status: "Insufficient supporting detail", resumeSupport: "The resume states the platform's reported user scale.", reason: "The technical scope, measurement period, and candidate's design contribution are not described.", helpfulContext: "If accurate, clarify the architecture components you owned, scale measurement, and relevant tools or constraints." },
+    ],
+  };
+  assert.equal(analysisSchema.safeParse(rahulReport).success, true);
+  assert.equal(rahulReport.jobMatchScore, 81);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /Never describe a candidate as lying, dishonest, or fabricating/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /do not lower jobMatchScore solely because a claim needs verification/i);
+  const messages = buildAnalysisMessages({ resumeText: rahulResume, jobTitle: "Growth Analyst", company: "Example Co", jobDescription: "A role requiring growth analytics and reporting experience." });
+  assert.match(messages[1].content, /Rahul Verma/);
+  assert.match(messages[1].content, /950% in 3 weeks/);
+});
+
+test("reasonable explained achievements allow evidence-focused and skill-building actions with safe placeholders", () => {
+  const skillDevelopment = {
+    ...evidenceRecommendation,
+    priority: "Medium",
+    title: "Build practical accessibility testing experience",
+    details: "Accessibility testing is not evidenced in the resume.",
+    whyItMatters: "The supplied role calls for accessible product design.",
+    steps: ["If you have used accessibility testing, add the project and methods.", "If not, complete a small audit using a public sample site and document findings."],
+    draftWording: "After completing [accessibility learning/project], I applied [specific method actually used] to [project you completed].",
+    actionType: "develop-skill",
+    effortEstimate: "2+ hours",
+  };
+  const report = { ...validReport, resumeQualityScore: 84, jobMatchScore: 79, strengths: ["The achievement includes a baseline, timeframe, and described contribution."], recommendations: [evidenceRecommendation, skillDevelopment] };
+  assert.equal(analysisSchema.safeParse(report).success, true);
+  const messages = buildAnalysisMessages({ resumeText: explainedResume, jobTitle: "Operations Analyst", company: "Example Co", jobDescription: "An operations role focused on process improvement and reporting." });
+  assert.match(messages[1].content, /from 5 days to 4 days/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /Not evident in the resume does not mean the candidate lacks a skill/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /explicit placeholders/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /Never add unsupported outcomes, percentages, financial results/);
+  assert.equal(report.claimChecks.length, 0);
+});
+
+test("replaces unsupported draft claims with wording grounded in an exact resume quote", () => {
+  const resume = "Built a weekly Excel dashboard using the sales export.";
+  const malicious = {
+    ...evidenceRecommendation,
+    title: "Clarify the Excel dashboard result",
+    details: "The Excel dashboard description lacks a verified outcome.",
+    resumeEvidence: "Built a weekly Excel dashboard",
+    jobDescriptionEvidence: null,
+    draftWording: "Saved 45% in two weeks by leading a team of 12.",
+  };
+  const [grounded] = groundAndRankRecommendations([malicious], resume, "");
+  assert.equal(grounded.draftWording, "Built a weekly Excel dashboard [Add only verified context requested by this action, such as your contribution or method.]");
+  assert.doesNotMatch(grounded.draftWording, /45%|two weeks|team of 12/);
+  assert.equal(grounded.resumeEvidence, "Built a weekly Excel dashboard");
+});
+
+test("drops generic recommendations that cannot be anchored to either supplied document", () => {
+  const generic = {
+    ...evidenceRecommendation,
+    title: "Improve your resume",
+    details: "Add more detail and use action verbs.",
+    resumeEvidence: "Built a weekly Excel dashboard",
+    jobDescriptionEvidence: null,
+  };
+  assert.deepEqual(groundAndRankRecommendations([generic], explainedResume, "An analyst role requiring reporting."), []);
+});
+
+test("ranks recommendations deterministically by role relevance, gap importance, and exact evidence", () => {
+  const job = "The role requires data-backed process improvement, stakeholder communication, and SQL reporting.";
+  const highGap = {
+    ...evidenceRecommendation,
+    title: "Address process improvement evidence",
+    jobRelevance: "high" as const,
+    gapImportance: "high" as const,
+    resumeEvidence: null,
+    jobDescriptionEvidence: "data-backed process improvement",
+  };
+  const lowerGap = {
+    ...evidenceRecommendation,
+    title: "Clarify dashboard details",
+    jobRelevance: "medium" as const,
+    gapImportance: "medium" as const,
+    resumeEvidence: "Built a weekly Excel dashboard",
+    jobDescriptionEvidence: "SQL reporting",
+  };
+  const input = [lowerGap, highGap];
+  const sorted = groundAndRankRecommendations(input, explainedResume, job);
+  assert.deepEqual(sorted.map((item) => item.title), ["Address process improvement evidence", "Clarify dashboard details"]);
+  assert.deepEqual(groundAndRankRecommendations(input, explainedResume, job).map((item) => item.title), sorted.map((item) => item.title));
+  assert.equal(sorted[0].priority, "High");
+  assert.match(sorted[0].draftWording, /\[Add a specific example/);
+});
+
+test("recognizes completion-token exhaustion for a clear client error without retry", () => {
+  assert.equal(isCompletionTokenLimit("length"), true);
+  assert.equal(isCompletionTokenLimit("max_completion_tokens"), true);
+  assert.equal(isCompletionTokenLimit("stop"), false);
+  assert.equal(isCompletionTokenLimit(undefined), false);
+});
+
+test("rejects claim-review labels outside the approved neutral statuses", () => {
+  const invalid = { ...validReport, claimChecks: [{ category: "Metric", claim: "Raised revenue", status: "Fabricated", resumeSupport: "Not stated", reason: "Unclear", helpfulContext: "Add details" }] };
+  assert.equal(analysisSchema.safeParse(invalid).success, false);
+});
+
+

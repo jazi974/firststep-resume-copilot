@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ArrowRight, Check, CircleHelp, Clipboard, Download, FileCheck2, Lightbulb, Sparkles } from "lucide-react";
+import { ArrowRight, Check, CircleHelp, Clipboard, Download, FileCheck2, Lightbulb, ShieldAlert, Sparkles } from "lucide-react";
 import type { AnalysisResponse, Priority } from "../types/analysis";
 
 const priorityClass: Record<Priority, string> = {
@@ -39,8 +39,8 @@ export default function AnalysisReport({ report, jobTitle, company, onBack, onTr
   const analyzedDate = new Date(report.analyzedAt);
   const dateLabel = Number.isNaN(analyzedDate.getTime()) ? "Date unavailable" : analyzedDate.toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
   const roleLabel = jobTitle.trim() || (report.mode === "job-match" ? "Role match review" : "General resume review");
-  const copyDraft = async (index: number, title: string) => {
-    const draft = `Draft for ${title}: “I [specific action you took] using [tool or approach], leading to [outcome you can verify, if known].”\n\nReplace every bracketed section with accurate details from your own experience. Remove any detail you cannot verify.`;
+  const copyDraft = async (index: number, wording: string) => {
+    const draft = `Draft wording for your review:\n${wording}\n\nReplace placeholders only with accurate details from your experience. Remove anything you cannot verify.`;
     setCopyError(null);
     try {
       await navigator.clipboard.writeText(draft);
@@ -98,6 +98,18 @@ export default function AnalysisReport({ report, jobTitle, company, onBack, onTr
           </section>
         ))}
 
+        <section className="result-card claim-review-card" aria-labelledby="claim-review-title">
+          <div className="result-card-head"><span className="result-icon note"><ShieldAlert size={18} aria-hidden="true" /></span><div><h2 id="claim-review-title">Claims to review</h2><small>Resume statements with context gaps or that may benefit from corroboration</small></div></div>
+          <p className="claim-review-caveat">These notes are not findings of dishonesty. Resume statements, including numerical results, are not independently verified by this analysis. A missing detail does not mean the claim is false.</p>
+          {analysis.claimChecks.length ? <ul className="claim-check-list">{analysis.claimChecks.map((item, index) => <li key={`${index}-${item.claim}`}>
+            <div className="claim-check-top"><span className="priority-badge priority-medium">{item.status}</span><span className="claim-category">{item.category}</span></div>
+            <h3>{item.claim}</h3>
+            <p><b>Stated support</b> {item.resumeSupport}</p>
+            <p><b>Why review it</b> {item.reason}</p>
+            <p><b>Helpful context</b> {item.helpfulContext}</p>
+          </li>)}</ul> : <p className="empty-state">No claims were flagged for additional context in this review. This does not mean claims were independently verified.</p>}
+        </section>
+
         <section className="result-card" aria-labelledby="matched-skills-title">
           <div className="result-card-head"><span className="result-icon good"><Check size={18} aria-hidden="true" /></span><div><h2 id="matched-skills-title">{score === null ? "Matched skills" : "Matched job skills & keywords"}</h2><small>{score === null ? "Skills clearly supported by your resume" : "Relevant terms from the role that are supported in your resume"}</small></div></div>
           {analysis.matchedSkills.length ? <div className="skill-chips result-chips">{analysis.matchedSkills.map((skill) => <span className="skill-chip good" key={skill}><Check size={13} aria-hidden="true" />{skill}</span>)}</div> : <p className="empty-state">No clearly matched skills were identified from the provided text.</p>}
@@ -114,13 +126,27 @@ export default function AnalysisReport({ report, jobTitle, company, onBack, onTr
           {analysis.recommendations.length ? (
             <ol className="recommendation-list">{analysis.recommendations.map((item, index) => (
               <li className="recommendation-item" key={`${index}-${item.title}`}>
-                <div className="recommendation-title"><span className={`priority-badge ${priorityClass[item.priority]}`}>{item.priority}</span><h3>{item.title}</h3></div>
-                <div className="next-step"><b>Next step</b><p>{item.details}</p></div>
+                <div className="recommendation-meta">
+                  <span className={`priority-badge ${priorityClass[item.priority]}`}>{item.priority}</span>
+                  <span className="effort-badge">{item.effortEstimate}</span>
+                  <span className="action-type-label">{item.actionType === "add-evidence" ? "Add evidence of existing experience" : "Build the skill before claiming it"}</span>
+                </div>
+                <div className="recommendation-title"><h3>{item.title}</h3></div>
+                <div className="action-detail"><b>Gap in the resume</b><p>{item.details}</p></div>
+                {item.resumeEvidence && <div className="action-detail"><b>Resume evidence considered</b><p>“{item.resumeEvidence}”</p></div>}
+                {item.jobDescriptionEvidence && <div className="action-detail"><b>Role wording considered</b><p>“{item.jobDescriptionEvidence}”</p></div>}
+                <div className="action-detail"><b>Why this matters</b><p>{item.whyItMatters}</p></div>
+                <div className="action-detail"><b>{item.actionType === "add-evidence" ? "What to do" : "Skill-building path"}</b>
+                  <ol className="recommendation-steps">{item.steps.map((step, stepIndex) => <li key={`${stepIndex}-${step}`}>{step}</li>)}</ol>
+                </div>
                 <div className="draft-suggestion">
-                  <div><b>Draft wording · verify before using</b><p>“I [specific action you took] using [tool or approach], leading to [outcome you can verify, if known].”</p><small>Replace every bracketed part with accurate details from your experience. Remove anything you cannot verify.</small></div>
-                  <button className="copy-draft" type="button" onClick={() => void copyDraft(index, item.title)} aria-label={`Copy draft wording for ${item.title}`}><Clipboard size={15} aria-hidden="true" />{copiedDraft === index ? "Copied" : "Copy draft"}</button>
+                  <div><b>Suggested wording · draft to verify</b><p className="draft-wording">{item.draftWording}</p><small>{item.actionType === "develop-skill" ? "Use this only after you have genuinely completed the learning or project and can describe it accurately." : "Replace placeholders only with facts from your own experience. Do not add unsupported metrics or claims."}</small></div>
+                  <button className="copy-draft" type="button" onClick={() => void copyDraft(index, item.draftWording)} aria-label={`Copy draft wording for ${item.title}`}><Clipboard size={15} aria-hidden="true" />{copiedDraft === index ? "Copied" : "Copy draft"}</button>
                   {copyError === index && <span className="copy-status" role="status">Could not copy. Select the draft text to copy it.</span>}
                   {copiedDraft === index && <span className="visually-hidden" role="status" aria-live="polite">Draft copied to clipboard.</span>}
+                </div>
+                <div className="action-detail"><b>Completion checklist</b>
+                  <ul className="completion-checklist">{item.completionChecklist.map((check, checkIndex) => <li key={`${checkIndex}-${check}`}>{check}</li>)}</ul>
                 </div>
               </li>
             ))}</ol>
@@ -131,3 +157,4 @@ export default function AnalysisReport({ report, jobTitle, company, onBack, onTr
     </main>
   );
 }
+
