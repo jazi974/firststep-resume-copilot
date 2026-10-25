@@ -52,6 +52,27 @@ test("rejects invalid scores, unknown output fields, and malformed action-plan f
   assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, completionChecks: ["Complete the edit"] }] }).success, false);
 });
 
+test("requires draftWording to be one nonempty string, including placeholder drafts", () => {
+  const groundedDraft = "Built a weekly Excel dashboard.";
+  const placeholderDraft = "[Add your verified contribution and outcome here.]";
+
+  assert.equal(analysisSchema.safeParse({
+    ...validReport,
+    recommendations: [{ ...evidenceRecommendation, draftWording: groundedDraft }],
+  }).success, true);
+  assert.equal(analysisSchema.safeParse({
+    ...validReport,
+    recommendations: [{ ...evidenceRecommendation, draftWording: placeholderDraft }],
+  }).success, true);
+
+  for (const malformedDraft of [null, [placeholderDraft], { text: placeholderDraft }]) {
+    assert.equal(analysisSchema.safeParse({
+      ...validReport,
+      recommendations: [{ ...evidenceRecommendation, draftWording: malformedDraft }],
+    }).success, false);
+  }
+});
+
 test("rejects incomplete legacy recommendation objects instead of manufacturing report data", () => {
   const legacy = { ...validReport, recommendations: [{ priority: "Medium", title: "Clarify project scope", details: "The project scope is not stated." }] };
   assert.equal(analysisSchema.safeParse(legacy).success, false);
