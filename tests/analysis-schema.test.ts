@@ -43,6 +43,11 @@ test("accepts structured role-specific analysis while preserving existing fields
   assert.equal(analysisSchema.safeParse(withClaimReview).success, true);
 });
 
+test("accepts summaries up to 700 characters and rejects longer summaries", () => {
+  assert.equal(analysisSchema.safeParse({ ...validReport, summary: "S".repeat(700) }).success, true);
+  assert.equal(analysisSchema.safeParse({ ...validReport, summary: "S".repeat(701) }).success, false);
+});
+
 test("rejects invalid scores, unknown output fields, and malformed action-plan fields", () => {
   assert.equal(analysisSchema.safeParse({ ...validReport, resumeQualityScore: 101 }).success, false);
   assert.equal(analysisSchema.safeParse({ ...validReport, fabricatedExperience: "leadership" }).success, false);
