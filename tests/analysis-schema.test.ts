@@ -299,6 +299,97 @@ test("reproduces mismatched title and helpfulContext shapes and accepts the cano
   assert.match(ANALYSIS_SYSTEM_PROMPT, /title is a plain string, never an object/);
   assert.match(ANALYSIS_SYSTEM_PROMPT, /completionChecklist \(not completionChecks\)/);
 });
+test("normalizes case and whitespace for exact evidence quotes but rejects paraphrases", () => {
+  const resume = "Built a weekly sales dashboard for regional operations.";
+  const normalized = analyzeAndRankRecommendations([{
+    ...evidenceRecommendation,
+    resumeEvidence: " BUILT\t a weekly\nsales dashboard for regional operations. ",
+    jobDescriptionEvidence: null,
+    title: "Clarify dashboard details",
+    details: "Add appropriate measurement context.",
+  }], resume, "");
+  assert.equal(normalized.recommendations.length, 1);
+  assert.equal(normalized.diagnostics.resumeQuoteMismatchCount, 0);
+
+  const paraphrase = analyzeAndRankRecommendations([{
+    ...evidenceRecommendation,
+    resumeEvidence: "Created a weekly sales dashboard for regional operations.",
+    jobDescriptionEvidence: null,
+  }], resume, "");
+  assert.deepEqual(paraphrase.recommendations, []);
+  assert.equal(paraphrase.diagnostics.rejectedNoEvidence, 1);
+  assert.equal(paraphrase.diagnostics.resumeQuoteMismatchCount, 1);
+  assert.doesNotMatch(JSON.stringify(paraphrase.diagnostics), /Built|Created|weekly sales dashboard/);
+});
+
+test("checks valid resume and job-description quotations independently", () => {
+  const resume = "Built a weekly sales dashboard for regional operations.";
+  const job = "The role needs weekly sales reporting and dashboard review.";
+  const resumeEvidenceResult = analyzeAndRankRecommendations([{
+    ...evidenceRecommendation,
+    resumeEvidence: "BUILT a weekly sales dashboard",
+    jobDescriptionEvidence: "A made-up job requirement",
+    title: "Clarify dashboard details",
+    details: "Add appropriate measurement context.",
+  }], resume, job);
+  assert.equal(resumeEvidenceResult.recommendations.length, 1);
+  assert.equal(resumeEvidenceResult.diagnostics.resumeQuoteMismatchCount, 0);
+  assert.equal(resumeEvidenceResult.diagnostics.jobDescriptionQuoteMismatchCount, 1);
+
+  const jobEvidenceResult = analyzeAndRankRecommendations([{
+    ...evidenceRecommendation,
+    resumeEvidence: "A made-up resume statement",
+    jobDescriptionEvidence: "weekly sales reporting",
+    title: "Clarify project context",
+    details: "Add scope and measurement information.",
+    whyItMatters: "Explain how the role requirement applies.",
+    steps: ["Add context for weekly sales reporting.", "Describe the relevant workflow."],
+  }], resume, job);
+  assert.equal(jobEvidenceResult.recommendations.length, 1);
+  assert.equal(jobEvidenceResult.diagnostics.resumeQuoteMismatchCount, 1);
+  assert.equal(jobEvidenceResult.diagnostics.jobDescriptionQuoteMismatchCount, 0);
+});
+
+test("uses whyItMatters and steps as anchors but rejects unrelated wording", () => {
+  const resume = "Built a weekly sales dashboard for regional operations.";
+  const base = {
+    ...evidenceRecommendation,
+    resumeEvidence: "weekly sales dashboard",
+    jobDescriptionEvidence: null,
+    title: "Clarify project context",
+    details: "State the scope and how progress was tracked.",
+    whyItMatters: "Clear context makes the recommendation easier to evaluate.",
+    steps: ["Review available project notes.", "Add information only if accurate."],
+  };
+  const whyAnchor = analyzeAndRankRecommendations([{
+    ...base,
+    whyItMatters: "The weekly sales dashboard work supports this action.",
+  }], resume, "");
+  assert.equal(whyAnchor.recommendations.length, 1);
+
+  const stepAnchor = analyzeAndRankRecommendations([{
+    ...base,
+    steps: ["Add detail about the weekly sales dashboard.", "Keep the description factual."],
+  }], resume, "");
+  assert.equal(stepAnchor.recommendations.length, 1);
+
+  const noAnchor = analyzeAndRankRecommendations([base], resume, "");
+  assert.deepEqual(noAnchor.recommendations, []);
+  assert.deepEqual([noAnchor.diagnostics.rejectedNoEvidence, noAnchor.diagnostics.rejectedNoAnchor, noAnchor.diagnostics.groundedCount], [0, 1, 0]);
+  assert.doesNotMatch(JSON.stringify(noAnchor.diagnostics), /weekly|sales|dashboard/);
+});
+
+test("rejects recommendations without a valid source quotation", () => {
+  const result = analyzeAndRankRecommendations([{
+    ...evidenceRecommendation,
+    resumeEvidence: null,
+    jobDescriptionEvidence: "A fabricated job quote",
+  }], "A source without the supplied quotation.", "A job description without that quote.");
+  assert.deepEqual(result.recommendations, []);
+  assert.deepEqual([result.diagnostics.rejectedNoEvidence, result.diagnostics.rejectedNoAnchor, result.diagnostics.groundedCount], [1, 0, 0]);
+  assert.doesNotMatch(JSON.stringify(result.diagnostics), /fabricated|source without/);
+});
+
 test("accepts a legitimate resume and job-description grounded recommendation with clean diagnostics", () => {
   const job = "The role needs data-backed process improvement and reporting.";
   const result = analyzeAndRankRecommendations([evidenceRecommendation], explainedResume, job);

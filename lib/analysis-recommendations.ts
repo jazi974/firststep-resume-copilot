@@ -9,6 +9,8 @@ type RecommendationSignals = {
   actionType: "add-evidence" | "develop-skill";
   title: string;
   details: string;
+  whyItMatters: string;
+  steps: readonly string[];
   draftWording: string;
 };
 
@@ -35,7 +37,7 @@ function validateSourceQuote(quote: string | null, source: string) {
 
 function hasRelevantAnchor(item: RecommendationSignals, resumeEvidence: string | null, jobDescriptionEvidence: string | null) {
   const stopWords = new Set(["about", "after", "also", "and", "are", "because", "from", "into", "only", "that", "their", "this", "with", "your"]);
-  const actionTerms = `${item.title} ${item.details}`.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) ?? [];
+  const actionTerms = `${item.title} ${item.details} ${item.whyItMatters} ${item.steps.join(" ")}`.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) ?? [];
   const meaningfulTerms = new Set(actionTerms.filter((term) => !stopWords.has(term)));
   const sourceTerms = `${resumeEvidence ?? ""} ${jobDescriptionEvidence ?? ""}`.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) ?? [];
   return sourceTerms.some((term) => meaningfulTerms.has(term));
