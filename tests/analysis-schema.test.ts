@@ -52,6 +52,20 @@ test("rejects invalid scores, unknown output fields, and malformed action-plan f
   assert.equal(analysisSchema.safeParse({ ...validReport, recommendations: [{ ...evidenceRecommendation, completionChecks: ["Complete the edit"] }] }).success, false);
 });
 
+test("allows five recommendation steps and rejects six", () => {
+  const fiveSteps = ["Step one", "Step two", "Step three", "Step four", "Step five"];
+  const sixSteps = [...fiveSteps, "Step six"];
+
+  assert.equal(analysisSchema.safeParse({
+    ...validReport,
+    recommendations: [{ ...evidenceRecommendation, steps: fiveSteps }],
+  }).success, true);
+  assert.equal(analysisSchema.safeParse({
+    ...validReport,
+    recommendations: [{ ...evidenceRecommendation, steps: sixSteps }],
+  }).success, false);
+});
+
 test("requires draftWording to be one nonempty string, including placeholder drafts", () => {
   const groundedDraft = "Built a weekly Excel dashboard.";
   const placeholderDraft = "[Add your verified contribution and outcome here.]";
