@@ -231,6 +231,30 @@ test("detects truncated, empty, and complete Groq response states without accept
   }
 });
 
+test("accepts only the five exact claim-check category labels", () => {
+  const allowedCategories = ["Metric", "Achievement", "Leadership", "Certification", "Technical claim"];
+  const claim = {
+    claim: "Example claim",
+    status: "Needs verification",
+    resumeSupport: "The resume states the claim.",
+    reason: "Supporting context is limited.",
+    helpfulContext: "Add relevant detail if accurate.",
+  };
+
+  for (const category of allowedCategories) {
+    assert.equal(analysisSchema.safeParse({
+      ...validReport,
+      claimChecks: [{ ...claim, category }],
+    }).success, true, `${category} should be accepted`);
+  }
+  assert.equal(analysisSchema.safeParse({
+    ...validReport,
+    claimChecks: [{ ...claim, category: "Performance" }],
+  }).success, false);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /exactly match one of these case-sensitive strings/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /Do not use synonyms, alternate labels, or invented categories/);
+});
+
 test("rejects claim-review labels outside the approved neutral statuses", () => {
   const invalid = { ...validReport, claimChecks: [{ category: "Metric", claim: "Raised revenue", status: "Fabricated", resumeSupport: "Not stated", reason: "Unclear", helpfulContext: "Add details" }] };
   assert.equal(analysisSchema.safeParse(invalid).success, false);
