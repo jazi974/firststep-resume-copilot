@@ -66,6 +66,19 @@ test("allows five recommendation steps and rejects six", () => {
   }).success, false);
 });
 
+test("rejects empty and whitespace-only recommendation steps and states the prompt constraint", () => {
+  assert.equal(analysisSchema.safeParse({
+    ...validReport,
+    recommendations: [{ ...evidenceRecommendation, steps: ["Write a specific action", ""] }],
+  }).success, false);
+  assert.equal(analysisSchema.safeParse({
+    ...validReport,
+    recommendations: [{ ...evidenceRecommendation, steps: ["Write a specific action", "   "] }],
+  }).success, false);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /2–5 concise, meaningful action strings/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /Never include an empty string, a whitespace-only string, or an empty array item/);
+});
+
 test("requires draftWording to be one nonempty string, including placeholder drafts", () => {
   const groundedDraft = "Built a weekly Excel dashboard.";
   const placeholderDraft = "[Add your verified contribution and outcome here.]";
