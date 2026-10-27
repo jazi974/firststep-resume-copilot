@@ -5,6 +5,7 @@ import { ANALYSIS_SYSTEM_PROMPT, buildAnalysisMessages } from "../lib/analysis-p
 import { analyzeAndRankRecommendations, groundAndRankRecommendations, sortRecommendations } from "../lib/analysis-recommendations.ts";
 import { GROQ_MAX_COMPLETION_TOKENS, inspectGroqCompletion } from "../lib/groq-completion.ts";
 import { summarizeSchemaIssues } from "../lib/analysis-diagnostics.ts";
+import { requestAnalysisWithSchemaRetry } from "../lib/analysis-schema-retry.ts";
 
 const evidenceRecommendation = {
   priority: "High",
@@ -36,6 +37,89 @@ const validReport = {
 const rahulResume = "Rahul Verma — Growth Analyst. Increased revenue 950% in 3 weeks. Saved $4.8M. Led a global team of 200. AWS Certified Architect. Designed a platform serving 500 million users. No baseline, calculation method, team responsibilities, certification issuer/date, or architecture scope is included.";
 const explainedResume = "Maya Rao — Operations Analyst. Built a weekly Excel dashboard using the existing sales export. Over six months, the team reduced average order-processing time from 5 days to 4 days; I documented the baseline and compared the same workflow before and after rollout.";
 
+test("retries one schema-invalid completion with only safe field constraints and accepts a valid correction", async () => {
+  const messages = [
+    { role: "system" as const, content: "Follow the canonical report contract." },
+    { role: "user" as const, content: "SYNTHETIC_RESUME_AND_JOB_SOURCE" },
+  ];
+  const invalid = {
+    ...validReport,
+    recommendations: [{ ...evidenceRecommendation, steps: ["1", "2", "3", "4", "5", "6"] }],
+  };
+  const captured: { role: "system" | "user"; content: string }[][] = [];
+  const outputs = [invalid, validReport];
+  const result = await requestAnalysisWithSchemaRetry(messages, async (requestMessages) => {
+    captured.push(requestMessages.map((message) => ({ ...message })));
+    const decoded = outputs.shift();
+    assert.ok(decoded);
+    return { kind: "complete", decoded, raw: JSON.stringify(decoded), finishReason: "stop" };
+  });
+
+  assert.equal(result.kind, "valid");
+  assert.equal(captured.length, 2);
+  const correction = captured[1].at(-1)?.content ?? "";
+  assert.match(correction, /recommendations\.\[\]\.steps \(too_big\)/);
+  assert.match(correction, /2–5 concise, meaningful, nonempty strings, each at most 300 characters; prefer 3 steps/);
+  assert.doesNotMatch(correction, /SYNTHETIC_RESUME_AND_JOB_SOURCE|weekly Excel dashboard|data-backed process improvement/);
+  assert.doesNotMatch(correction, /\[\s*\{/);
+});
+
+test("keeps the safe schema error after the single correction is still invalid", async () => {
+  const invalid = { ...validReport, recommendations: [{ ...evidenceRecommendation, steps: ["1", "2", "3", "4", "5", "6"] }] };
+  let calls = 0;
+  const result = await requestAnalysisWithSchemaRetry([], async () => {
+    calls += 1;
+    return { kind: "complete", decoded: invalid, raw: JSON.stringify(invalid), finishReason: "stop" };
+  });
+  assert.equal(calls, 2);
+  assert.equal(result.kind, "invalid");
+  if (result.kind === "invalid") assert.ok(summarizeSchemaIssues(result.issues).includes("recommendations.[].steps:too_big"));
+});
+
+test("does not retry provider or network failures", async () => {
+  let calls = 0;
+  const providerFailure = await requestAnalysisWithSchemaRetry([], async () => {
+    calls += 1;
+    return { kind: "error", response: Response.json({ error: "provider failure" }, { status: 502 }) };
+  });
+  assert.equal(providerFailure.kind, "error");
+  assert.equal(calls, 1);
+
+  calls = 0;
+  await assert.rejects(requestAnalysisWithSchemaRetry([], async () => {
+    calls += 1;
+    throw new TypeError("network failure");
+  }), /network failure/);
+  assert.equal(calls, 1);
+});
+
+test("a schema-valid correction still fails when its recommendations are not grounded", async () => {
+  const ungroundedReport = {
+    ...validReport,
+    recommendations: [{ ...evidenceRecommendation, resumeEvidence: "invented source quote", jobDescriptionEvidence: null }],
+  };
+  const invalidFirst = {
+    ...validReport,
+    recommendations: [{ ...evidenceRecommendation, steps: ["1", "2", "3", "4", "5", "6"] }],
+  };
+  const outputs = [invalidFirst, ungroundedReport];
+  const result = await requestAnalysisWithSchemaRetry([], async () => {
+    const decoded = outputs.shift();
+    assert.ok(decoded);
+    return {
+      kind: "complete",
+      decoded,
+      raw: JSON.stringify(decoded),
+      finishReason: "stop",
+    };
+  });
+  assert.equal(result.kind, "valid");
+  if (result.kind === "valid") {
+    const grounded = analyzeAndRankRecommendations(result.analysis.recommendations, explainedResume, "");
+    assert.deepEqual(grounded.recommendations, []);
+    assert.equal(grounded.diagnostics.rejectionReason, "no_exact_source_evidence");
+  }
+});
 test("accepts structured role-specific analysis while preserving existing fields and claim reviews", () => {
   assert.equal(analysisSchema.safeParse(validReport).success, true);
   assert.equal(analysisSchema.safeParse({ ...validReport, jobMatchScore: null, missingSkills: [] }).success, true);
@@ -81,6 +165,7 @@ test("rejects empty and whitespace-only recommendation steps and states the prom
     recommendations: [{ ...evidenceRecommendation, steps: ["Write a specific action", "   "] }],
   }).success, false);
   assert.match(ANALYSIS_SYSTEM_PROMPT, /2–5 concise, meaningful action strings/);
+  assert.match(ANALYSIS_SYSTEM_PROMPT, /prefer exactly 3 concise steps/);
   assert.match(ANALYSIS_SYSTEM_PROMPT, /Never include an empty string, a whitespace-only string, or an empty array item/);
 });
 

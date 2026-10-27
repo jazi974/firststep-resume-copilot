@@ -1,4 +1,4 @@
-import { analysisSchema } from "../../../lib/analysis-schema";
+import { requestAnalysisWithSchemaRetry } from "../../../lib/analysis-schema-retry";
 import { analyzeAndRankRecommendations } from "../../../lib/analysis-recommendations";
 import { GROQ_MAX_COMPLETION_TOKENS, inspectGroqCompletion } from "../../../lib/groq-completion";
 import { buildAnalysisMessages } from "../../../lib/analysis-prompt";
@@ -135,34 +135,37 @@ export async function POST(request: Request) {
   }
 
   const model = process.env.GROQ_MODEL?.trim() || DEFAULT_GROQ_MODEL;
-  let response: Response;
-  try {
-    response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      signal: AbortSignal.timeout(55_000),
-      body: JSON.stringify({
-        model,
-        max_completion_tokens: GROQ_MAX_COMPLETION_TOKENS,
-        response_format: { type: "json_object" },
-        messages: buildAnalysisMessages({ resumeText, jobTitle, company, jobDescription }),
-      }),
-    });
-  } catch (error) {
-    const timedOut = error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name);
-    logAnalysisDiagnostic(timedOut ? "provider_timeout" : "provider_network_error", { model });
-    return jsonError("We could not reach Groq to complete the analysis. Please try again in a moment.", 502);
-  }
+  const messages = buildAnalysisMessages({ resumeText, jobTitle, company, jobDescription });
+  const providerDeadline = Date.now() + 55_000;
 
-  try {
+  const requestCompletion = async (requestMessages: readonly { role: "system" | "user"; content: string }[]) => {
+    let response: Response;
+    try {
+      response = await fetch(GROQ_CHAT_COMPLETIONS_URL, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + apiKey,
+          "Content-Type": "application/json",
+        },
+        signal: AbortSignal.timeout(Math.max(1, providerDeadline - Date.now())),
+        body: JSON.stringify({
+          model,
+          max_completion_tokens: GROQ_MAX_COMPLETION_TOKENS,
+          response_format: { type: "json_object" },
+          messages: requestMessages,
+        }),
+      });
+    } catch (error) {
+      const timedOut = error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name);
+      logAnalysisDiagnostic(timedOut ? "provider_timeout" : "provider_network_error", { model });
+      return { kind: "error" as const, response: jsonError("We could not reach Groq to complete the analysis. Please try again in a moment.", 502) };
+    }
+
     if (!response.ok) {
       logAnalysisDiagnostic("provider_http_error", { status: response.status, model });
       const provider = await readProviderError(response);
       const mapped = mapGroqProviderError(response.status, provider.code, provider.type, provider.message);
-      return jsonError(mapped.message, mapped.status);
+      return { kind: "error" as const, response: jsonError(mapped.message, mapped.status) };
     }
 
     let completion: { choices?: { finish_reason?: unknown; message?: { content?: unknown } }[] };
@@ -170,33 +173,46 @@ export async function POST(request: Request) {
       completion = await response.json() as { choices?: { finish_reason?: unknown; message?: { content?: unknown } }[] };
     } catch {
       logAnalysisDiagnostic("provider_unreadable_response", { status: response.status, model });
-      return jsonError("Groq returned an unreadable response. Please try again.", 502);
+      return { kind: "error" as const, response: jsonError("Groq returned an unreadable response. Please try again.", 502) };
     }
     const choice = completion.choices?.[0];
     const inspected = inspectGroqCompletion(choice?.finish_reason, choice?.message?.content);
     if (inspected.kind === "token-limit") {
       logAnalysisDiagnostic("provider_truncated_output", { model, responseLength: typeof choice?.message?.content === "string" ? choice.message.content.length : 0, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined });
-      return jsonError("Groq stopped before finishing the report because it reached the output limit. Please retry; if this continues, shorten the resume or job description.", 502);
+      return { kind: "error" as const, response: jsonError("Groq stopped before finishing the report because it reached the output limit. Please retry; if this continues, shorten the resume or job description.", 502) };
     }
     if (inspected.kind === "empty") {
       logAnalysisDiagnostic("provider_empty_output", { model, responseLength: 0, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined });
-      return jsonError("The analysis response was empty or incomplete. Please try again.", 502);
+      return { kind: "error" as const, response: jsonError("The analysis response was empty or incomplete. Please try again.", 502) };
     }
+
     const raw = inspected.content;
     let decoded: unknown;
     try {
       decoded = JSON.parse(raw);
     } catch {
       logAnalysisDiagnostic("provider_invalid_json", { model, responseLength: raw.length, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined });
-      return jsonError("The analysis response was incomplete or unreadable. Shorten the resume or job description and try again.", 502);
+      return { kind: "error" as const, response: jsonError("The analysis response was incomplete or unreadable. Shorten the resume or job description and try again.", 502) };
     }
-    const parsed = analysisSchema.safeParse(decoded);
-    if (!parsed.success) {
-      const schemaIssues = summarizeSchemaIssues(parsed.error.issues);
-      logAnalysisDiagnostic("provider_schema_invalid", { model, responseLength: raw.length, finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined, schemaIssues, recommendationUnexpectedKeys: summarizeUnexpectedRecommendationKeys(decoded) });
+    return {
+      kind: "complete" as const,
+      decoded,
+      raw,
+      finishReason: typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined,
+    };
+  };
+
+  try {
+    const validated = await requestAnalysisWithSchemaRetry(messages, requestCompletion);
+    if (validated.kind === "error") return validated.response;
+    if (validated.kind === "invalid") {
+      const schemaIssues = summarizeSchemaIssues(validated.issues);
+      logAnalysisDiagnostic("provider_schema_invalid", { model, responseLength: validated.raw.length, finishReason: validated.finishReason, schemaIssues, recommendationUnexpectedKeys: summarizeUnexpectedRecommendationKeys(validated.decoded) });
       return jsonError("The analysis response did not contain a complete readable report. Shorten the resume or job description and try again.", 502);
     }
 
+    const parsed = { data: validated.analysis };
+    const raw = validated.raw;
     if (!jobDescription && (parsed.data.jobMatchScore !== null || parsed.data.missingSkills.length > 0)) {
       parsed.data.jobMatchScore = null;
       parsed.data.missingSkills = [];
