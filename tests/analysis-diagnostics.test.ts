@@ -95,6 +95,71 @@ test("grounding diagnostics expose only bounded reason codes and aggregate count
   });
   assert.deepEqual(rejectedCount, { category: "provider_ungrounded_recommendations" });
 });
+test("grounding candidate logs retain only indexes, codes, booleans, fixed fields, and overlap counts", () => {
+  const metadata = {
+    groundingCandidates: [
+      {
+        index: 0,
+        rejectionReason: "no_valid_source_evidence",
+        resumeQuotePresent: true,
+        resumeQuoteMatched: false,
+        jobDescriptionQuotePresent: false,
+        jobDescriptionQuoteChecked: true,
+        jobDescriptionQuoteMatched: false,
+        validSourceEvidence: false,
+        anchorOverlapCount: 0,
+        anchorFieldsChecked: [],
+        anchorFieldsMatched: [],
+        resumeText: "private resume phrase",
+        quotation: "private source quote",
+      },
+      {
+        index: 1,
+        rejectionReason: "no_meaningful_anchor_overlap",
+        resumeQuotePresent: true,
+        resumeQuoteMatched: true,
+        jobDescriptionQuotePresent: false,
+        jobDescriptionQuoteChecked: true,
+        jobDescriptionQuoteMatched: false,
+        validSourceEvidence: true,
+        anchorOverlapCount: 0,
+        anchorFieldsChecked: ["title", "details", "whyItMatters", "steps"],
+        anchorFieldsMatched: ["private field", "steps"],
+        recommendationText: "private recommendation",
+      },
+    ],
+    jobDescription: "private job text",
+    apiKey: "secret",
+  } as unknown as Parameters<typeof createSafeAnalysisDiagnostic>[1];
+  const diagnostic = createSafeAnalysisDiagnostic("provider_ungrounded_recommendations", metadata);
+  assert.deepEqual(diagnostic.groundingCandidates, [
+    {
+      index: 0,
+      rejectionReason: "no_valid_source_evidence",
+      resumeQuotePresent: true,
+      resumeQuoteMatched: false,
+      jobDescriptionQuotePresent: false,
+      jobDescriptionQuoteChecked: true,
+      jobDescriptionQuoteMatched: false,
+      validSourceEvidence: false,
+      anchorOverlapCount: 0,
+    },
+    {
+      index: 1,
+      rejectionReason: "no_meaningful_anchor_overlap",
+      resumeQuotePresent: true,
+      resumeQuoteMatched: true,
+      jobDescriptionQuotePresent: false,
+      jobDescriptionQuoteChecked: true,
+      jobDescriptionQuoteMatched: false,
+      validSourceEvidence: true,
+      anchorOverlapCount: 0,
+      anchorFieldsChecked: ["title", "details", "whyItMatters", "steps"],
+      anchorFieldsMatched: ["steps"],
+    },
+  ]);
+  assert.doesNotMatch(JSON.stringify(diagnostic), /private|secret/);
+});
 test("reports known unexpected recommendation aliases without logging arbitrary keys or values", () => {
   const synthetic = {
     title: { text: "private root value" },

@@ -420,6 +420,10 @@ test("checks valid resume and job-description quotations independently", () => {
   assert.equal(resumeEvidenceResult.recommendations.length, 1);
   assert.equal(resumeEvidenceResult.diagnostics.resumeQuoteMismatchCount, 0);
   assert.equal(resumeEvidenceResult.diagnostics.jobDescriptionQuoteMismatchCount, 1);
+  assert.equal(resumeEvidenceResult.candidateDiagnostics[0].resumeQuoteMatched, true);
+  assert.equal(resumeEvidenceResult.candidateDiagnostics[0].jobDescriptionQuotePresent, true);
+  assert.equal(resumeEvidenceResult.candidateDiagnostics[0].jobDescriptionQuoteChecked, true);
+  assert.equal(resumeEvidenceResult.candidateDiagnostics[0].jobDescriptionQuoteMatched, false);
 
   const jobEvidenceResult = analyzeAndRankRecommendations([{
     ...evidenceRecommendation,
@@ -433,6 +437,9 @@ test("checks valid resume and job-description quotations independently", () => {
   assert.equal(jobEvidenceResult.recommendations.length, 1);
   assert.equal(jobEvidenceResult.diagnostics.resumeQuoteMismatchCount, 1);
   assert.equal(jobEvidenceResult.diagnostics.jobDescriptionQuoteMismatchCount, 0);
+  assert.equal(jobEvidenceResult.candidateDiagnostics[0].resumeQuoteMatched, false);
+  assert.equal(jobEvidenceResult.candidateDiagnostics[0].jobDescriptionQuoteMatched, true);
+  assert.deepEqual(jobEvidenceResult.candidateDiagnostics[0].anchorFieldsMatched, ["steps"]);
 });
 
 test("uses whyItMatters and steps as anchors but rejects unrelated wording", () => {
@@ -451,12 +458,15 @@ test("uses whyItMatters and steps as anchors but rejects unrelated wording", () 
     whyItMatters: "The weekly sales dashboard work supports this action.",
   }], resume, "");
   assert.equal(whyAnchor.recommendations.length, 1);
+  assert.deepEqual(whyAnchor.candidateDiagnostics[0].anchorFieldsMatched, ["whyItMatters"]);
+  assert.ok(whyAnchor.candidateDiagnostics[0].anchorOverlapCount > 0);
 
   const stepAnchor = analyzeAndRankRecommendations([{
     ...base,
     steps: ["Add detail about the weekly sales dashboard.", "Keep the description factual."],
   }], resume, "");
   assert.equal(stepAnchor.recommendations.length, 1);
+  assert.deepEqual(stepAnchor.candidateDiagnostics[0].anchorFieldsMatched, ["steps"]);
 
   const noAnchor = analyzeAndRankRecommendations([base], resume, "");
   assert.deepEqual(noAnchor.recommendations, []);
@@ -516,6 +526,83 @@ test("distinguishes missing exact quotes from an exact quote without a matching 
   assert.equal(noAnchor.diagnostics.resumeQuoteMismatchCount, 0);
 });
 
+test("classifies candidate quote presence, quote matches, anchor overlap, and anchor fields without changing rejection decisions", () => {
+  const resume = "Built a weekly sales dashboard for regional operations.";
+  const job = "The role needs weekly sales reporting and dashboard review.";
+  const candidates = [
+    {
+      ...evidenceRecommendation,
+      resumeEvidence: null,
+      jobDescriptionEvidence: null,
+      title: "Improve your resume",
+      details: "Add more information.",
+      whyItMatters: "This improves your application.",
+      steps: ["Review the bullets.", "Use accurate details."],
+    },
+    {
+      ...evidenceRecommendation,
+      resumeEvidence: "A paraphrased sales chart",
+      jobDescriptionEvidence: "A made-up job requirement",
+      title: "Improve your resume",
+      details: "Add more information.",
+      whyItMatters: "This improves your application.",
+      steps: ["Review the bullets.", "Use accurate details."],
+    },
+    {
+      ...evidenceRecommendation,
+      resumeEvidence: "weekly sales dashboard",
+      jobDescriptionEvidence: null,
+      title: "Improve your resume",
+      details: "Add more information.",
+      whyItMatters: "This improves your application.",
+      steps: ["Review the bullets.", "Use accurate details."],
+    },
+  ];
+  const result = analyzeAndRankRecommendations(candidates, resume, job);
+  assert.deepEqual(result.candidateDiagnostics, [
+    {
+      index: 0,
+      rejectionReason: "no_valid_source_evidence",
+      resumeQuotePresent: false,
+      resumeQuoteMatched: false,
+      jobDescriptionQuotePresent: false,
+      jobDescriptionQuoteChecked: true,
+      jobDescriptionQuoteMatched: false,
+      validSourceEvidence: false,
+      anchorOverlapCount: 0,
+      anchorFieldsChecked: [],
+      anchorFieldsMatched: [],
+    },
+    {
+      index: 1,
+      rejectionReason: "no_valid_source_evidence",
+      resumeQuotePresent: true,
+      resumeQuoteMatched: false,
+      jobDescriptionQuotePresent: true,
+      jobDescriptionQuoteChecked: true,
+      jobDescriptionQuoteMatched: false,
+      validSourceEvidence: false,
+      anchorOverlapCount: 0,
+      anchorFieldsChecked: [],
+      anchorFieldsMatched: [],
+    },
+    {
+      index: 2,
+      rejectionReason: "no_meaningful_anchor_overlap",
+      resumeQuotePresent: true,
+      resumeQuoteMatched: true,
+      jobDescriptionQuotePresent: false,
+      jobDescriptionQuoteChecked: true,
+      jobDescriptionQuoteMatched: false,
+      validSourceEvidence: true,
+      anchorOverlapCount: 0,
+      anchorFieldsChecked: ["title", "details", "whyItMatters", "steps"],
+      anchorFieldsMatched: [],
+    },
+  ]);
+  assert.deepEqual(result.recommendations, []);
+  assert.doesNotMatch(JSON.stringify(result.candidateDiagnostics), /weekly sales dashboard|paraphrased|made-up job requirement/);
+});
 test("classifies a batch containing both evidence-quote and anchor failures as mixed", () => {
   const wrongQuote = { ...evidenceRecommendation, resumeEvidence: "Not in the source", jobDescriptionEvidence: null };
   const noAnchor = {

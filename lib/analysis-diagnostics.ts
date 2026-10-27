@@ -26,6 +26,7 @@ type DiagnosticMetadata = {
   resumeQuoteMismatchCount?: number;
   jobDescriptionQuoteMismatchCount?: number;
   recommendationUnexpectedKeys?: readonly unknown[];
+  groundingCandidates?: readonly unknown[];
 };
 
 const SAFE_FINISH_REASONS = new Set(["length", "max_tokens", "max_completion_tokens", "stop", "content_filter", "tool_calls", "function_call"]);
@@ -82,7 +83,7 @@ export function summarizeUnexpectedRecommendationKeys(decoded: unknown) {
 }
 /** Return only explicitly allowlisted, non-content metadata for server logs. */
 export function createSafeAnalysisDiagnostic(category: AnalysisDiagnosticCategory, metadata: DiagnosticMetadata = {}) {
-  const safe: Record<string, string | number> = { category };
+  const safe: Record<string, unknown> = { category };
   if (Number.isInteger(metadata.status) && metadata.status! >= 100 && metadata.status! <= 599) safe.status = metadata.status!;
   if (Number.isInteger(metadata.responseLength) && metadata.responseLength! >= 0) safe.responseLength = metadata.responseLength!;
   if (metadata.model && /^[A-Za-z0-9._-]{1,50}\/[A-Za-z0-9._-]{1,50}$/.test(metadata.model)) safe.model = metadata.model;
@@ -108,7 +109,34 @@ export function createSafeAnalysisDiagnostic(category: AnalysisDiagnosticCategor
       .filter((key): key is string => typeof key === "string" && KNOWN_RECOMMENDATION_ALIASES.has(key))
       .slice(0, 8);
     if (keys.length) safe.recommendationUnexpectedKeys = keys.join(",");
-  }  return safe;
+  }
+  if (metadata.groundingCandidates?.length) {
+    const allowedAnchorFields = new Set(["title", "details", "whyItMatters", "steps"]);
+    const allowedRejections = new Set(["no_valid_source_evidence", "no_meaningful_anchor_overlap"]);
+    const candidates = metadata.groundingCandidates.slice(0, 5).flatMap((candidate) => {
+      if (!candidate || typeof candidate !== "object") return [];
+      const source = candidate as Record<string, unknown>;
+      if (!Number.isInteger(source.index) || (source.index as number) < 0 || (source.index as number) > 4) return [];
+      const result: Record<string, unknown> = { index: source.index };
+      if (source.rejectionReason === null || (typeof source.rejectionReason === "string" && allowedRejections.has(source.rejectionReason))) {
+        result.rejectionReason = source.rejectionReason;
+      }
+      for (const key of ["resumeQuotePresent", "resumeQuoteMatched", "jobDescriptionQuotePresent", "jobDescriptionQuoteChecked", "jobDescriptionQuoteMatched", "validSourceEvidence"] as const) {
+        if (typeof source[key] === "boolean") result[key] = source[key];
+      }
+      if (Number.isInteger(source.anchorOverlapCount) && (source.anchorOverlapCount as number) >= 0 && (source.anchorOverlapCount as number) <= 100) {
+        result.anchorOverlapCount = source.anchorOverlapCount;
+      }
+      for (const key of ["anchorFieldsChecked", "anchorFieldsMatched"] as const) {
+        if (!Array.isArray(source[key])) continue;
+        const fields = source[key].filter((field): field is string => typeof field === "string" && allowedAnchorFields.has(field)).slice(0, 4);
+        if (fields.length) result[key] = fields;
+      }
+      return [result];
+    });
+    if (candidates.length) safe.groundingCandidates = candidates;
+  }
+  return safe;
 }
 
 export function logAnalysisDiagnostic(category: AnalysisDiagnosticCategory, metadata: DiagnosticMetadata = {}) {

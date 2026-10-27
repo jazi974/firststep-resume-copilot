@@ -230,6 +230,7 @@ export async function POST(request: Request) {
         rejectedNoAnchor: diagnostics.rejectedNoAnchor,
         resumeQuoteMismatchCount: diagnostics.resumeQuoteMismatchCount,
         jobDescriptionQuoteMismatchCount: diagnostics.jobDescriptionQuoteMismatchCount,
+        groundingCandidates: recommendationResult.candidateDiagnostics,
       });
       return jsonError("The analysis did not include recommendations tied to text in your resume or job description. Please try again with a text-based resume and a more specific job description.", 502);
     }

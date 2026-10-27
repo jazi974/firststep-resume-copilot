@@ -25,6 +25,20 @@ export type GroundingDiagnostics = {
   rejectionReason: GroundingRejectionReason | null;
 };
 
+export type CandidateGroundingDiagnostic = {
+  index: number;
+  rejectionReason: "no_valid_source_evidence" | "no_meaningful_anchor_overlap" | null;
+  resumeQuotePresent: boolean;
+  resumeQuoteMatched: boolean;
+  jobDescriptionQuotePresent: boolean;
+  jobDescriptionQuoteChecked: boolean;
+  jobDescriptionQuoteMatched: boolean;
+  validSourceEvidence: boolean;
+  anchorOverlapCount: number;
+  anchorFieldsChecked: ("title" | "details" | "whyItMatters" | "steps")[];
+  anchorFieldsMatched: ("title" | "details" | "whyItMatters" | "steps")[];
+};
+
 function normalizeEvidence(value: string) {
   return value.replace(/\s+/g, " ").trim().toLocaleLowerCase();
 }
@@ -35,12 +49,29 @@ function validateSourceQuote(quote: string | null, source: string) {
   return { evidence: found ? quote.trim() : null, mismatch: !found };
 }
 
-function hasRelevantAnchor(item: RecommendationSignals, resumeEvidence: string | null, jobDescriptionEvidence: string | null) {
+type AnchorField = "title" | "details" | "whyItMatters" | "steps";
+type AnchorMatchDetails = { overlapCount: number; fields: AnchorField[] };
+
+function getRelevantAnchorMatches(item: RecommendationSignals, resumeEvidence: string | null, jobDescriptionEvidence: string | null): AnchorMatchDetails {
   const stopWords = new Set(["about", "after", "also", "and", "are", "because", "from", "into", "only", "that", "their", "this", "with", "your"]);
-  const actionTerms = `${item.title} ${item.details} ${item.whyItMatters} ${item.steps.join(" ")}`.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) ?? [];
-  const meaningfulTerms = new Set(actionTerms.filter((term) => !stopWords.has(term)));
-  const sourceTerms = `${resumeEvidence ?? ""} ${jobDescriptionEvidence ?? ""}`.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) ?? [];
-  return sourceTerms.some((term) => meaningfulTerms.has(term));
+  const sourceText = (resumeEvidence ?? "") + " " + (jobDescriptionEvidence ?? "");
+  const sourceTerms = sourceText.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) ?? [];
+  const anchors: { field: AnchorField; text: string }[] = [
+    { field: "title", text: item.title },
+    { field: "details", text: item.details },
+    { field: "whyItMatters", text: item.whyItMatters },
+    { field: "steps", text: item.steps.join(" ") },
+  ];
+  const allOverlaps: string[] = [];
+  const fields: AnchorField[] = [];
+  for (const anchor of anchors) {
+    const actionTerms = anchor.text.toLocaleLowerCase().match(/[a-z0-9]{4,}/g) ?? [];
+    const meaningfulTerms = new Set(actionTerms.filter((term) => !stopWords.has(term)));
+    const overlaps = sourceTerms.filter((term) => meaningfulTerms.has(term)).filter((term, index, terms) => terms.indexOf(term) === index);
+    for (const term of overlaps) if (!allOverlaps.includes(term)) allOverlaps.push(term);
+    if (overlaps.length > 0) fields.push(anchor.field);
+  }
+  return { overlapCount: allOverlaps.length, fields };
 }
 
 function evidenceGapScore(hasResumeEvidence: boolean) {
@@ -75,7 +106,8 @@ export function analyzeAndRankRecommendations<T extends RecommendationSignals>(
     rejectionReason: null,
   };
 
-  const grounded = recommendations.flatMap((item) => {
+  const candidateDiagnostics: CandidateGroundingDiagnostic[] = [];
+  const grounded = recommendations.flatMap((item, index) => {
     const resumeQuote = validateSourceQuote(item.resumeEvidence, resumeText);
     const jobDescriptionQuote = jobDescription
       ? validateSourceQuote(item.jobDescriptionEvidence, jobDescription)
@@ -86,14 +118,57 @@ export function analyzeAndRankRecommendations<T extends RecommendationSignals>(
 
     const resumeEvidence = resumeQuote.evidence;
     const jobDescriptionEvidence = jobDescriptionQuote.evidence;
-    if (!resumeEvidence && !jobDescriptionEvidence) {
+    const validSourceEvidence = Boolean(resumeEvidence || jobDescriptionEvidence);
+    if (!validSourceEvidence) {
       diagnostics.rejectedNoEvidence += 1;
+      candidateDiagnostics.push({
+        index,
+        rejectionReason: "no_valid_source_evidence",
+        resumeQuotePresent: Boolean(item.resumeEvidence?.trim()),
+        resumeQuoteMatched: Boolean(resumeEvidence),
+        jobDescriptionQuotePresent: Boolean(item.jobDescriptionEvidence?.trim()),
+        jobDescriptionQuoteChecked: Boolean(jobDescription),
+        jobDescriptionQuoteMatched: Boolean(jobDescriptionEvidence),
+        validSourceEvidence: false,
+        anchorOverlapCount: 0,
+        anchorFieldsChecked: [],
+        anchorFieldsMatched: [],
+      });
       return [];
     }
-    if (!hasRelevantAnchor(item, resumeEvidence, jobDescriptionEvidence)) {
+
+    const anchorMatches = getRelevantAnchorMatches(item, resumeEvidence, jobDescriptionEvidence);
+    if (anchorMatches.overlapCount === 0) {
       diagnostics.rejectedNoAnchor += 1;
+      candidateDiagnostics.push({
+        index,
+        rejectionReason: "no_meaningful_anchor_overlap",
+        resumeQuotePresent: Boolean(item.resumeEvidence?.trim()),
+        resumeQuoteMatched: Boolean(resumeEvidence),
+        jobDescriptionQuotePresent: Boolean(item.jobDescriptionEvidence?.trim()),
+        jobDescriptionQuoteChecked: Boolean(jobDescription),
+        jobDescriptionQuoteMatched: Boolean(jobDescriptionEvidence),
+        validSourceEvidence: true,
+        anchorOverlapCount: 0,
+        anchorFieldsChecked: ["title", "details", "whyItMatters", "steps"],
+        anchorFieldsMatched: [],
+      });
       return [];
     }
+
+    candidateDiagnostics.push({
+      index,
+      rejectionReason: null,
+      resumeQuotePresent: Boolean(item.resumeEvidence?.trim()),
+      resumeQuoteMatched: Boolean(resumeEvidence),
+      jobDescriptionQuotePresent: Boolean(item.jobDescriptionEvidence?.trim()),
+      jobDescriptionQuoteChecked: Boolean(jobDescription),
+      jobDescriptionQuoteMatched: Boolean(jobDescriptionEvidence),
+      validSourceEvidence: true,
+      anchorOverlapCount: anchorMatches.overlapCount,
+      anchorFieldsChecked: ["title", "details", "whyItMatters", "steps"],
+      anchorFieldsMatched: anchorMatches.fields,
+    });
 
     const jobRelevance = !jobDescription
       ? "general" as const
@@ -134,7 +209,7 @@ export function analyzeAndRankRecommendations<T extends RecommendationSignals>(
       return recommendation;
     });
 
-  return { recommendations: ranked, diagnostics };
+  return { recommendations: ranked, diagnostics, candidateDiagnostics };
 }
 
 /** Validate and rank grounded recommendations. */
